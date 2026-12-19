@@ -24,6 +24,9 @@ let quality = 1, ceiling = 0, floor = QUALITY.length - 1; // index into QUALITY,
 let samples = [], before = 0, cost = 0, judged = 0;
 let waiting = null, started = 0, lastTime = -1, delay = 0, shown = [];
 let burst = null, recorder = null, wakeLock = null;
+let overlay = 0, merging = false;
+let leave3d = null, tilt = [0, 0], tiltTo = [0, 0]; // how far the still picture leans, -1..1
+let size = { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } }, extras = {};
 let request = 0; // bumped whenever the picture source changes; stale work checks it
 
 /* ---------- settings ---------- */
@@ -53,7 +56,16 @@ function status(text, error = false) {
   $('status').classList.toggle('error', error);
 }
 
+// A short message that live updates don't overwrite.
+let toastEnd = 0;
+function toast(text) {
+  status(text);
+  toastEnd = performance.now() + 1800;
+  setTimeout(() => { if (statusText === text) status(''); }, 1800);
+}
+
 function describe() {
+  if (performance.now() < toastEnd) return;
   if (recorder) {
     const s = Math.floor((performance.now() - recorder.started) / 1000);
     return status(`Recording ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`);
@@ -67,7 +79,7 @@ function describe() {
 
 function draw(opts = {}) {
   const k = settings();
-  pipe.render(k, { split: compare ? split : 0, ...opts });
+  pipe.render(k, { split: compare ? split : 0, overlay, tilt: still ? tilt.map((x) => x * 0.022) : undefined, ...opts });
   syncSliders(k);
 }
 
@@ -90,11 +102,50 @@ function drawStill(long = QUALITY[0], opts = {}) {
   pipe.reset();
   pipe.zoom = 1;
   pipe.ingest(still);
-  draw({ sync: true, ...opts });
+  draw({ maps: 'now', ...opts });
 }
 
-function refresh() {
-  if (still && pipe.stats) draw({ sync: true });
+// Redraw an open picture, at most once per screen refresh. 'keep' reuses the fog and
+// light maps, which is all that moving the line or leaning the picture needs.
+let dirty = null;
+function refresh(maps = 'now') {
+  if (!still) return;
+  if (!dirty) requestAnimationFrame(() => {
+    const maps = dirty;
+    dirty = null;
+    if (still && pipe.stats) draw({ maps });
+  });
+  if (dirty !== 'now') dirty = maps;
+}
+
+// The near parts of an open picture move more than the far ones as it leans.
+let leaning = false;
+function lean(x, y) {
+  tiltTo = [clamp(x, -1, 1), clamp(y, -1, 1)];
+  if (leaning) return;
+  leaning = true;
+  const step = () => {
+    tilt = tilt.map((v, i) => (Math.abs(tiltTo[i] - v) < 0.01 ? tiltTo[i] : v + (tiltTo[i] - v) * 0.16));
+    refresh('keep');
+    leaning = !!still && (tilt[0] !== tiltTo[0] || tilt[1] !== tiltTo[1]);
+    if (leaning) requestAnimationFrame(step); else if (!still) tilt = [0, 0];
+  };
+  requestAnimationFrame(step);
+}
+
+// Only for still pictures: the live camera must not pay for decoration.
+async function enter3d() {
+  if (leave3d || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  try {
+    const { mount } = await import('./vendor/tilt.js');
+    if (still && !leave3d) leave3d = mount(view, stage, (x, y) => lean(y, -x));
+  } catch { /* decoration only */ }
+}
+
+function exit3d() {
+  leave3d?.();
+  leave3d = null;
+  tilt = [0, 0];
 }
 
 /* ---------- live loop ---------- */
@@ -156,6 +207,10 @@ function adapt(ms) {
     before = mid;
     quality++;
     ceiling = quality; // don't bounce back up
+    if (quality > 1 && size.width.ideal > 1280) { // a struggling phone: ask for smaller frames too
+      size = { ...size, width: { ideal: 1280 }, height: { ideal: 720 } };
+      constrain({}).catch(() => {});
+    }
   } else {
     before = 0;
     if (samples.length < 45) return;
@@ -184,7 +239,7 @@ function frame() {
     if (pipe.ingest(video, { cap: burst.want, burst: true })) burst.count++;
     $('shutter').style.setProperty('--p', (100 * burst.count) / burst.want);
     const done = burst.count >= burst.want || performance.now() - burst.started > burst.limit;
-    draw(done ? { sync: true, split: 0 } : {});
+    draw(done ? { maps: 'now', split: 0, overlay: 0 } : {});
     if (done) {
       const b = burst;
       burst = null;
@@ -195,7 +250,11 @@ function frame() {
 
   if (!recorder) setSize(srcW, srcH, QUALITY[quality]);
   // Averaging hides grain but makes movement trail, so average less in good light.
-  pipe.ingest(video, { cap: pipe.stats ? 3 + 5 * pipe.stats.night : 3 });
+  // Clearing fog and brightening both amplify grain, so frames are averaged then.
+  // On a clear day there is nothing to average away: skip that work altogether.
+  const k = pipe.stats && settings();
+  merging = !!k && Math.max(k.light, k.fog) > (merging ? 0.35 : 0.45);
+  pipe.ingest(video, { merge: merging, cap: pipe.stats ? 3 + 5 * pipe.stats.night : 3 });
   draw();
   if (!DEBUG) describe();
   return true;
@@ -217,8 +276,7 @@ async function startCamera() {
   status('Starting camera');
   try {
     const s = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: { facingMode: { ideal: facing }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+      audio: false, video: { facingMode: { ideal: facing }, ...size },
     });
     if (id !== request) return s.getTracks().forEach((t) => t.stop());
     stream = s;
@@ -243,6 +301,8 @@ async function startCamera() {
     if (stand.active) startCamera(); else leaveCamera('The camera was disconnected. Press Start camera to reconnect.');
   });
   still = null;
+  exit3d();
+  extras = {};
   lastTime = -1;
   zoom = pipe.zoom = 1;
   waiting = null;
@@ -314,19 +374,25 @@ function leaveCamera(message) {
   }
 }
 
+// Each call replaces every earlier constraint, so always send the full set.
+function constrain(more) {
+  Object.assign(extras, more);
+  return track.applyConstraints({ ...size, advanced: Object.entries(extras).map(([k, v]) => ({ [k]: v })) });
+}
+
 // Ask the sensor itself for more light in night modes, where the phone allows it.
 function tuneExposure() {
   const c = caps.exposureCompensation;
   if (!track || !c || !(c.max > 0)) return;
   const want = mode === 'night' || mode === 'nightfog' ? Math.min(c.max, 1) : 0;
-  track.applyConstraints({ advanced: [{ exposureCompensation: want }] }).catch(() => {});
+  constrain({ exposureCompensation: want }).catch(() => {});
 }
 
 function setZoom(z) {
   if (!track || burst) return;
   zoom = clamp(z, 1, 8);
   const lens = caps.zoom ? clamp(zoom, caps.zoom.min, caps.zoom.max) : 1;
-  if (caps.zoom) track.applyConstraints({ advanced: [{ zoom: lens }] }).catch(() => {});
+  if (caps.zoom) constrain({ zoom: lens }).catch(() => {});
   const digital = Math.max(1, zoom / lens);
   if (digital !== pipe.zoom) { pipe.zoom = digital; pipe.restart(); }
 }
@@ -429,10 +495,11 @@ async function openPhoto(file) {
   drawStill();
   setCompare(true);
   layout();
+  enter3d();
 }
 
 async function savePhoto() {
-  drawStill(4096, { split: 0 }); // full resolution for the file, then back to preview size
+  drawStill(4096, { split: 0, overlay: 0, tilt: [0, 0] }); // full resolution for the file, then back to preview size
   const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.95));
   drawStill();
   if (blob) review(blob, 'jpg', '');
@@ -451,6 +518,7 @@ async function showSample() {
   drawStill();
   setCompare(true);
   layout();
+  enter3d();
 }
 
 /* ---------- interface ---------- */
@@ -468,7 +536,7 @@ function setSplit(x) {
   $('split').setAttribute('aria-valuenow', Math.round(split * 100));
   $('tag-before').hidden = split < 0.22;
   $('tag-after').hidden = split > 0.78;
-  refresh();
+  refresh('keep');
 }
 
 function bindPointers() {
@@ -518,12 +586,18 @@ function bind() {
   $('flip').onclick = () => {
     if (burst || recorder) return;
     facing = facing === 'environment' ? 'user' : 'environment';
-    startCamera();
+    turnOver(startCamera);
+  };
+  for (const b of all('[data-overlay]')) b.onclick = () => {
+    overlay = (overlay + 1) % 3;
+    for (const x of all('[data-overlay]')) x.setAttribute('aria-pressed', overlay > 0);
+    toast(['Overlay off', 'Outlines', 'Depth, judged by how thick the fog is'][overlay]);
+    refresh('keep');
   };
   $('torch').onclick = async () => {
     const on = $('torch').getAttribute('aria-pressed') !== 'true';
     try {
-      await track.applyConstraints({ advanced: [{ torch: on }] });
+      await constrain({ torch: on });
       $('torch').setAttribute('aria-pressed', on);
     } catch { status('The phone light didn’t respond.'); }
   };
@@ -572,6 +646,18 @@ function bind() {
   });
 }
 
+// Switching camera turns the picture over like a card.
+async function turnOver(change) {
+  const side = (deg) => ({ transform: `perspective(900px) rotateY(${deg}deg)` });
+  const quick = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 170;
+  const out = stage.animate([side(0), side(90)], { duration: quick, easing: 'ease-in', fill: 'forwards' });
+  await out.finished;
+  try { await change(); } finally {
+    out.cancel();
+    stage.animate([side(-90), side(0)], { duration: quick * 1.4, easing: 'ease-out' });
+  }
+}
+
 // On first load the line sweeps across once and clears the fog.
 async function sweep() {
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -584,6 +670,7 @@ async function sweep() {
     if (!ok()) break;
     t = clamp((now - t0) / 1100, 0, 1);
     setSplit(0.5 + 0.5 * (1 - t) ** 3);
+    if (!leave3d || !leaning) tilt = [Math.sin(t * Math.PI) * 0.9, 0]; // a small sideways move shows the depth
   }
   if (!touched) setSplit(0.5);
 }

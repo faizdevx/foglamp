@@ -24,6 +24,8 @@
   <symbol id="i-adjust" viewBox="0 0 24 24"><path d="M4 8h9M19 8h1M4 16h1M11 16h9"/><circle cx="16" cy="8" r="2.5"/><circle cx="8" cy="16" r="2.5"/></symbol>
   <symbol id="i-stand" viewBox="0 0 24 24"><path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"/></symbol>
   <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M12 21V4M5 11l7-7 7 7"/></symbol>
+  <symbol id="i-arrow3d" viewBox="0 0 24 24"><path d="M12 1.5 21 12h-5.2v10.5H8.2V12H3z"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5zM3 12.5l9 5 9-5M3 17l9 5 9-5"/></symbol>
   <symbol id="i-flag" viewBox="0 0 24 24"><path d="M6 21V4h12l-3 4 3 4H6"/></symbol>
   <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></symbol>
   <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
@@ -37,6 +39,7 @@
   <h1>Foglamp</h1>
   <button class="icon" id="torch" aria-pressed="false" aria-label="Phone light" hidden><svg><use href="#i-torch"/></svg></button>
   <button class="icon" data-enter-stand aria-label="Stand view, full screen"><svg><use href="#i-stand"/></svg></button>
+  <button class="icon" data-overlay aria-pressed="false" aria-label="Overlay: outlines or depth"><svg><use href="#i-layers"/></svg></button>
   <button class="icon" id="compare" aria-pressed="true" aria-label="Compare with original"><svg><use href="#i-compare"/></svg></button>
   <button class="icon" id="info" aria-label="How it works"><svg><use href="#i-info"/></svg></button>
 </header>
@@ -54,7 +57,7 @@
 <aside id="dash" aria-label="Stand view" hidden>
   <div id="clock"><b id="time"></b><span id="time-extra"></span></div>
   <button id="turn" hidden aria-describedby="turn-eta">
-    <svg id="turn-arrow" aria-hidden="true"><use id="turn-icon" href="#i-arrow"/></svg>
+    <span id="turn-3d" aria-hidden="true"><svg id="turn-arrow"><use id="turn-icon" href="#i-arrow3d"/></svg></span>
     <span><b id="turn-distance"></b><span id="turn-road"></span><small id="turn-eta"></small></span>
   </button>
   <div id="music">
@@ -98,6 +101,7 @@
   <div id="stand-bar">
     <button class="secondary" id="stand-nav">Directions</button>
     <button class="secondary" id="stand-music">Music</button>
+    <button class="secondary" data-overlay aria-pressed="false">Overlay</button>
     <button class="secondary" id="stand-exit">Exit</button>
   </div>
 
@@ -177,6 +181,7 @@
     <li>Hold still for night photos. The ring fills while frames are being combined.</li>
     <li>Use Night fog near street lamps, where the fog glows in different colours.</li>
     <li>If fog removal looks harsh, lower Clear fog in Adjust.</li>
+    <li>The layers button draws outlines, then depth colours. Depth is a guess from fog thickness, so it means little on a clear day.</li>
   </ul>
   <h3>What it can’t do</h3>
   <p>It brings out detail that is too faint for you to notice. If fog or darkness hides something completely, the camera has no signal to recover. <strong>Don’t use it to drive, cycle or navigate.</strong></p>

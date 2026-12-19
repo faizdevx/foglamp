@@ -67,29 +67,6 @@ void main() {
   o = vec4(mix(h.rgb, cur, 1. / n), n);
 }`;
 
-// Edge-preserving spatial denoise; colour noise is filtered harder than detail.
-// Backs off where the merge already averaged many frames.
-export const DENOISE = HEAD + `
-uniform sampler2D uTex;
-uniform vec2 uPx;
-uniform float uAmount;
-void main() {
-  vec4 c = texture(uTex, uv);
-  if (uAmount < .01) { o = vec4(c.rgb, 1.); return; }
-  float y0 = luma(c.rgb);
-  float s = uAmount * (.02 + .12 * sqrt(y0)) / sqrt(max(c.a, 1.));
-  float ky = 1. / (2. * s * s + 1e-6), kc = ky / 9.;
-  float ys = 0., yw = 0., cw = 0.; vec3 cs = vec3(0.);
-  for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) {
-    if (abs(i) + abs(j) > 2) continue;
-    vec3 q = texture(uTex, uv + vec2(i, j) * uPx).rgb;
-    float y = luma(q), g = exp(-float(i * i + j * j) / 5.), d = (y - y0) * (y - y0);
-    float a = g * exp(-d * ky), b = g * exp(-d * kc);
-    ys += a * y; yw += a; cs += b * (q - y); cw += b;
-  }
-  o = vec4(ys / yw + cs / cw, 1.);
-}`;
-
 // Small copy of the camera frame for the CPU to measure.
 export const THUMB = HEAD + `
 uniform sampler2D uSrc;
@@ -105,10 +82,11 @@ void main() {
 export const DOWN = HEAD + `
 uniform sampler2D uTex;
 uniform vec2 uPx; // 1 / output size
+uniform float uBaseZoom;
 void main() {
   vec3 s = vec3(0.);
   for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++)
-    s += texture(uTex, uv + (vec2(i, j) - 1.5) * .25 * uPx).rgb;
+    s += texture(uTex, (uv + (vec2(i, j) - 1.5) * .25 * uPx - .5) / uBaseZoom + .5).rgb;
   o = vec4(s / 16., 1.);
 }`;
 
@@ -150,11 +128,11 @@ void main() {
 // Second direction, then transmission t = 1 - omega * dark, packed with the
 // guide for the guided filter. Values are centred on 0 to save half-float bits.
 export const DARK_V = HEAD + `
-uniform sampler2D uTex, uGuide; uniform vec2 uStep; uniform float uOmega;
+uniform sampler2D uTex, uGuide; uniform vec2 uStep;
 void main() {
   float m = 1.;
   for (int i = -4; i <= 4; i++) m = min(m, texture(uTex, uv + float(i) * uStep).r);
-  float p = .5 - uOmega * m, g = luma(texture(uGuide, uv).rgb) - .5;
+  float p = .5 - .95 * m, g = luma(texture(uGuide, uv).rgb) - .5;
   o = vec4(g, g * g, p, g * p);
 }`;
 
@@ -173,43 +151,79 @@ uniform sampler2D uTex; uniform float uEps;
 void main() {
   vec4 m = texture(uTex, uv);
   float a = (m.a - m.r * m.b) / (max(m.g - m.r * m.r, 0.) + uEps);
-  o = vec4(a, m.b - a * m.r, 0., 1.);
+  o = vec4(a, m.b - a * m.r, m.b, 1.); // third value: plain smooth map, used as depth
 }`;
 
-// J = (I - A) / max(t, t0) + A  (He 2011, eq. 22)
+// J = (I - A) / max(t, t0) + A  (He 2011, eq. 22), on the small map only.
 export const DEHAZE = HEAD + `
-uniform sampler2D uTex, uAB, uAmb; uniform vec3 uA; uniform float uLocal, uT0, uOmega;
+uniform sampler2D uTex, uFogAB, uAmb; uniform vec3 uA; uniform float uLocal, uT0, uOmega;
 void main() {
   vec3 c = texture(uTex, uv).rgb;
   if (uOmega < .01) { o = vec4(c, 1.); return; }
-  vec2 ab = texture(uAB, uv).rg;
-  float t = clamp(ab.x * (luma(c) - .5) + ab.y + .5, uT0, 1.);
+  vec2 ab = texture(uFogAB, uv).rg;
+  float t = clamp(1. - uOmega * (.5 - ab.x * (luma(c) - .5) - ab.y), uT0, 1.);
   vec3 A = ambient(uAmb, uv, uA, uLocal);
   o = vec4(clamp((c - A) / t + A, 0., 1.), t);
 }`;
 
-export const FINAL = HEAD + `
-uniform sampler2D uTex, uAB, uSrc;
-uniform vec2 uPx, uLevels;
-uniform float uBoost, uSharp, uSat, uSplit, uZoom, uTime;
+// Everything that needs full resolution, in a single pass: denoise, remove fog,
+// sharpen, brighten, colour, overlays. One pass matters on phones, where writing
+// and re-reading full-size buffers costs more than the arithmetic does.
+const finalPass = (taps) => HEAD + `
+uniform sampler2D uTex, uFogAB, uLitAB, uAmb, uSrc;
+uniform vec2 uPx, uLevels, uTilt;
+uniform vec3 uA;
+uniform float uBaseZoom, uNoise, uLocal, uOmega, uT0, uBoost, uSharp, uSat, uSplit, uZoom, uTime, uOverlay;
+const int N = ${taps.length};
+const vec2 TAPS[N] = vec2[N](${taps.map(([x, y]) => `vec2(${x.toFixed(2)},${y.toFixed(2)})`).join(',')});
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233)) + uTime) * 43758.5453); }
+vec4 base(vec2 p) { return texture(uTex, (p - .5) / uBaseZoom + .5); }
 void main() {
-  if (uv.x < uSplit) { o = vec4(texture(uSrc, (uv - .5) / uZoom + .5).rgb, 1.); return; }
-  vec4 ct = texture(uTex, uv);
-  vec3 c = ct.rgb;
-  vec2 ab = texture(uAB, uv).rg;
+  vec2 p = uv;
+  // 3D view: near things shift more than far ones. Fog thickness is the depth.
+  if (uTilt != vec2(0.)) {
+    p = (p - .5) * (1. - 1.2 * length(uTilt)) + .5;
+    p += uTilt * (texture(uFogAB, p).b + .5 - .6);
+  }
+  if (uv.x < uSplit) { o = vec4(texture(uSrc, (p - .5) / uZoom + .5).rgb, 1.); return; }
+
+  // Edge-preserving denoise; colour noise is filtered harder than detail. Backs off
+  // where many frames were already merged (their count is in alpha).
+  vec4 c0 = base(p);
+  float y0 = luma(c0.rgb), w = 1.;
+  float s = uNoise * (.02 + .12 * sqrt(y0)) / sqrt(max(c0.a, 1.));
+  float ky = 1. / (2. * s * s + 1e-6), kc = ky / 9.;
+  float ys = y0, yw = 1., cw = 1., blur = y0;
+  vec3 cs = c0.rgb - y0;
+  vec2 grad = vec2(0.);
+  for (int i = 0; i < N; i++) {
+    vec3 q = base(p + TAPS[i] * uPx).rgb;
+    float y = luma(q), g = exp(-dot(TAPS[i], TAPS[i]) / 5.), e = (y - y0) * (y - y0);
+    float a = g * exp(-e * ky), b = g * exp(-e * kc);
+    ys += a * y; yw += a; cs += b * (q - y); cw += b;
+    blur += g * y; w += g;
+    grad += TAPS[i] * y * g;
+  }
+  float yd = ys / yw;
+  vec3 c = yd + cs / cw;
+
+  // J = (I - A) / max(t, t0) + A  (He 2011, eq. 22)
+  vec3 fog = texture(uFogAB, p).rgb;
+  float t = 1.;
+  if (uOmega >= .01) {
+    t = clamp(1. - uOmega * (.5 - fog.x * (yd - .5) - fog.y), uT0, 1.);
+    vec3 A = ambient(uAmb, p, uA, uLocal);
+    c = clamp((c - A) / t + A, 0., 1.);
+  }
+
+  vec2 ab = texture(uLitAB, p).rg;
   float q = max(c.r, max(c.g, c.b));
   float L = clamp(ab.x * (q - .5) + ab.y + .5, 0., 1.);
 
   // Local contrast, with a soft threshold so leftover noise is not sharpened.
   // Less of it where fog was thick and the signal is already amplified.
-  float blur = 0.;
-  for (int i = 0; i < 4; i++) {
-    vec2 d = vec2[4](vec2(1.2,.5), vec2(-.5,1.2), vec2(-1.2,-.5), vec2(.5,-1.2))[i] * uPx;
-    blur += luma(texture(uTex, uv + d).rgb) * .25;
-  }
-  float d = luma(c) - blur, th = .006 + .012 * uBoost;
-  c += sign(d) * min(max(abs(d) - th, 0.), .12) * uSharp * mix(.5, 1., ct.a);
+  float d = (yd - blur / w) / t, th = .006 + .012 * uBoost;
+  c += sign(d) * min(max(abs(d) - th, 0.), .12) * uSharp * mix(.5, 1., t);
 
   float range = uLevels.y - uLevels.x;
   c = clamp((c - uLevels.x) / range, 0., 1.);
@@ -217,13 +231,29 @@ void main() {
 
   // Zero-DCE light-enhancement curve, 8 iterations. The per-pixel strength comes
   // from the illumination map in closed form rather than from a neural network.
-  float gain = pow(L + .015, -.8 * uBoost);
-  float a = clamp(pow(gain, .125) - 1., 0., 1.);
+  float a = clamp(pow(L + .015, -.1 * uBoost) - 1., 0., 1.);
   for (int i = 0; i < 8; i++) c += a * c * (1. - c);
 
   float y = luma(c);
   // Where fog or darkness let almost no light through, colour is mostly amplified noise: mute it.
-  c = mix(vec3(y), c, uSat * smoothstep(.05, .7, ct.a) * smoothstep(-.02, .06, q));
+  c = mix(vec3(y), c, uSat * smoothstep(.05, .7, t) * smoothstep(-.02, .06, q));
+
+  if (uOverlay == 1.) { // outlines of what the fog or the dark was hiding
+    float edge = length(grad) / w / (t * sqrt(L + .05));
+    c = mix(c, vec3(1., .82, .3), .85 * smoothstep(.05, .13, edge));
+  } else if (uOverlay == 2.) { // distance, judged by fog thickness: warm near, blue far
+    float z = 1. - smoothstep(.15, .95, fog.z + .5);
+    vec3 tint = z < .5 ? mix(vec3(1., .72, .2), vec3(.35, .85, .6), z * 2.) : mix(vec3(.35, .85, .6), vec3(.25, .45, 1.), z * 2. - 1.);
+    float band = abs(fract(z * 10.) - .5) / max(fwidth(z * 10.), 1e-4);
+    c = mix(c, tint * (.25 + y), .5) + .18 * (1. - smoothstep(.5, 1.5, band));
+  }
   c += (hash(gl_FragCoord.xy) - .5) / 255.;
   o = vec4(clamp(c, 0., 1.), 1.);
 }`;
+
+const ring = [];
+for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++)
+  if ((i || j) && Math.abs(i) + Math.abs(j) <= 2) ring.push([i, j]);
+export const FINAL = finalPass(ring);
+// Four reads placed between pixels, so each one averages four.
+export const FINAL_LITE = finalPass([[1.5, 0.5], [-0.5, 1.5], [-1.5, -0.5], [0.5, -1.5]]);

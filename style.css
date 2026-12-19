@@ -132,7 +132,8 @@ body[data-stand] footer {
   background: rgb(24 36 43 / .92); visibility: hidden; opacity: 0; transition: opacity .15s, visibility .15s;
 }
 body[data-stand][data-bar] footer { visibility: visible; opacity: 1; }
-body[data-stand] #stand-bar { display: grid; grid-template-columns: repeat(3, 1fr); gap: .6rem; }
+body[data-stand] #stand-bar { display: grid; grid-template-columns: repeat(auto-fit, minmax(5.6rem, 1fr)); gap: .6rem; }
+#stand-bar [aria-pressed=true] { color: var(--lamp); }
 #stand-bar .secondary { min-height: 48px; padding-inline: .25rem; }
 
 #clock b { font-size: 1.5rem; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -140,8 +141,14 @@ body[data-stand] #stand-bar { display: grid; grid-template-columns: repeat(3, 1f
 #clock, #turn { position: fixed; z-index: 1; top: calc(.5rem + var(--t)); background: rgb(24 36 43 / .72); border-radius: 8px; }
 #clock { right: calc(.5rem + var(--r)); display: grid; justify-items: end; padding: .45rem .65rem .2rem; pointer-events: none; }
 #turn { left: calc(.5rem + var(--l)); display: flex; align-items: center; gap: .5rem; max-width: min(13.5rem, 56vw); padding: .4rem .65rem .3rem .45rem; text-align: left; }
-#turn svg { flex: none; width: 34px; height: 34px; fill: none; stroke: var(--lamp); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
-#turn > span { display: grid; min-width: 0; line-height: 1.2; }
+#turn svg { display: block; width: 34px; height: 34px; fill: none; stroke: var(--lamp); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+/* The arrow lies on the road ahead and turns there. Hard shadows below it give it thickness. */
+#turn-3d { display: block; flex: none; filter: drop-shadow(0 1.5px 0 #b98a14) drop-shadow(0 1.5px 0 #8a660c); }
+#turn-arrow:not(.flag) {
+  fill: var(--lamp); stroke: none; overflow: visible;
+  transform: perspective(80px) rotateX(48deg) rotateZ(var(--angle, 0deg)) scale(1.15); transition: transform .45s cubic-bezier(.2, .8, .3, 1);
+}
+#turn > span:not(#turn-3d) { display: grid; min-width: 0; line-height: 1.2; }
 #turn b { font-size: 1.375rem; font-weight: 800; }
 #turn span span, #turn small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #turn span span { font-size: .9375rem; }

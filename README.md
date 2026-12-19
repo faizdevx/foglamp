@@ -15,6 +15,8 @@ Everything runs on the phone's graphics chip through WebGL 2. There is no server
 - Photos combined from 8 frames, or 24 frames in the dark, lined up to cancel hand shake
 - Video recording (no sound)
 - Before/after slider, pinch zoom, phone light, front and back camera
+- Overlays: outlines of what the fog was hiding, or depth colours judged from fog thickness
+- Open pictures lean in 3D as you move the pointer or the phone, near parts more than far ones. This is off while the camera runs, so it costs live video nothing.
 - Works on existing photos too: use Open a photo
 - Sliders for fog, brightness, noise, sharpness and colour
 - Can be added to the home screen and used offline
@@ -61,17 +63,17 @@ Noise test: a darkened photo with synthetic noise and 6 px of hand shake, compar
 
 | | dB |
 | --- | --- |
-| Single frame | 34.1 |
-| 24 frames merged | 46.5 |
-| 24 frames merged and denoised | 50.9 |
+| Single frame | 35.9 |
+| 24 frames merged | 48.7 |
+| 24 frames merged and denoised | 51.0 |
 
-One 1280x720 frame takes about 20 ms on an Intel UHD laptop GPU. Live view always draws the newest camera frame, and lowers its resolution if a phone can't keep up. Photos are still taken at the camera's full stream size.
+One 1280x720 frame, processed at 960 px wide, takes 12 to 15 ms on an Intel UHD laptop GPU. Everything at full size happens in one pass, the small fog and light maps are spread over three frames, and frame averaging is skipped on clear days. Live view always draws the newest camera frame, and lowers its resolution if a phone can't keep up. Photos are still taken at the camera's full stream size.
 
 To see the speed and camera delay on your own phone, open https://faizdevx.github.io/foglamp/?debug
 
 ## Run it yourself
 
-No build step and no dependencies. Serve the folder and open it on `localhost` (cameras need `localhost` or https):
+No build step, and nothing to install. Serve the folder and open it on `localhost` (cameras need `localhost` or https):
 
 ```
 npx serve .
@@ -81,5 +83,7 @@ npm test
 ## Credits
 
 Sample photos from Wikimedia Commons: [fog](https://commons.wikimedia.org/wiki/File:Heavy_Fog_on_the_Rim_of_the_World_(45050751362).jpg) by San Bernardino National Forest (public domain), [night](https://commons.wikimedia.org/wiki/File:Late_night_wander_(Unsplash_oetjJwfy8D8).jpg) by Tim Goedhart (CC0), [night fog](https://commons.wikimedia.org/wiki/File:Trees_around_Brastad_soccer_arena_in_fog_(10).jpg) by W.carter (CC0). Typeface: [Overpass](https://github.com/RedHatOfficial/Overpass) (SIL Open Font License 1.1).
+
+The 3D lean uses the React component [react-parallax-tilt](https://github.com/mkosir/react-parallax-tilt), running on [Preact](https://preactjs.com) (both MIT). They are bundled in `js/vendor/tilt.js`.
 
 Code is under the MIT License.

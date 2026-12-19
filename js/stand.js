@@ -274,8 +274,9 @@ async function moved({ coords }) {
 
 function showTurn(p) {
   const arrive = p.turn.angle == null;
-  $('turn-icon').setAttribute('href', arrive ? '#i-flag' : '#i-arrow');
-  $('turn-arrow').style.transform = arrive ? '' : `rotate(${p.turn.angle}deg)`;
+  $('turn-icon').setAttribute('href', arrive ? '#i-flag' : '#i-arrow3d');
+  $('turn-arrow').classList.toggle('flag', arrive);
+  $('turn-arrow').style.setProperty('--angle', arrive ? '0deg' : `${p.turn.angle}deg`);
   $('turn-distance').textContent = p.arrived ? 'Arrived' : formatDistance(p.toTurn);
   $('turn-road').textContent = arrive ? goal.name : p.turn.road || p.turn.text;
   $('turn-eta').textContent = p.arrived ? '' : `${formatDistance(p.left)}, arrive ${clock.format(Date.now() + p.seconds * 1000)}`;

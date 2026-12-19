@@ -2,7 +2,7 @@ import * as S from './shaders.js';
 import { analyse, toLuma, estimateShift, levels } from './analyse.js';
 
 const LOW = 320;   // long edge of the maps used for fog and light estimation
-const THUMB = 160; // long edge of the CPU thumbnail
+const THUMB = 160; // long edge of the thumbnail the CPU measures
 const lerp = (a, b, t) => a + (b - a) * t;
 
 export class Pipeline {
@@ -16,11 +16,11 @@ export class Pipeline {
     this.gl = gl;
     this.canvas = canvas;
     this.prog = {};
-    for (const k of ['MERGE', 'DENOISE', 'DOWN', 'MAXF', 'BOX', 'DARK_H', 'DARK_V', 'ILLUM', 'COEFF', 'DEHAZE', 'FINAL', 'THUMB'])
+    for (const k of ['MERGE', 'THUMB', 'DOWN', 'MAXF', 'BOX', 'DARK_H', 'DARK_V', 'ILLUM', 'COEFF', 'DEHAZE', 'FINAL', 'FINAL_LITE'])
       this.prog[k] = this.#program(S[k]);
     gl.bindVertexArray(gl.createVertexArray());
     this.src = this.#texture();
-    this.pbo = gl.createBuffer();
+    this.pending = {}; // pixel buffers waiting to be read, by name
     this.maxSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     this.zoom = 1;
     this.reset();
@@ -64,33 +64,46 @@ export class Pipeline {
     return { tex, fb, w, h };
   }
 
+  #free(...names) {
+    for (const n of names) {
+      const t = this.t?.[n];
+      if (!t) continue;
+      this.gl.deleteTexture(t.tex);
+      this.gl.deleteFramebuffer(t.fb);
+      delete this.t[n];
+    }
+  }
+
   /** Set the working size. `long` is the longest edge in pixels. */
   resize(srcW, srcH, long) {
     const k = Math.min(1, long / Math.max(srcW, srcH), this.maxSize / Math.max(srcW, srcH));
     const even = (x) => Math.max(2, Math.round((x * k) / 2) * 2);
     const w = even(srcW), h = even(srcH);
     if (this.w === w && this.h === h) return;
-    const gl = this.gl;
-    for (const t of Object.values(this.t ?? {})) { gl.deleteTexture(t.tex); gl.deleteFramebuffer(t.fb); }
     this.w = this.canvas.width = w;
     this.h = this.canvas.height = h;
+    this.#free('histA', 'histB');
     const fit = (edge) => [w, h].map((x) => Math.max(2, Math.round((x * edge) / Math.max(w, h))));
     const [lw, lh] = fit(LOW), [mw, mh] = fit(64), [tw, th] = fit(THUMB);
-    this.t = {
-      histA: this.#target(w, h), histB: this.#target(w, h),
-      clean: this.#target(w, h), clear: this.#target(w, h),
-      low: this.#target(lw, lh), amb: this.#target(lw, lh),
-      x: this.#target(lw, lh), y: this.#target(lw, lh),
-      fogAB: this.#target(lw, lh), litAB: this.#target(lw, lh),
-      meter: this.#target(mw, mh, false), thumb: this.#target(tw, th, false),
-    };
-    this.px = new Uint8Array(tw * th * 4);
+    // The small maps depend only on the picture's shape, so most resizes keep them.
+    if (this.t?.low?.w !== lw || this.t.low.h !== lh) {
+      this.#free(...Object.keys(this.t ?? {}));
+      this.t = {};
+      for (const n of ['low', 'amb', 'x', 'y', 'clear', 'fogAB', 'litAB']) this.t[n] = this.#target(lw, lh);
+      this.t.meter = this.#target(mw, mh, false);
+      this.t.thumb = this.#target(tw, th, false);
+      this.px = new Uint8Array(tw * th * 4);
+      this.mapped = false;
+      this.#forget();
+    }
     this.restart();
   }
 
   /** Forget everything learned from earlier frames. */
   reset() {
     this.stats = this.lv = null;
+    this.mapped = false;
+    this.#forget();
     this.restart();
   }
 
@@ -107,6 +120,8 @@ export class Pipeline {
     gl.useProgram(p);
     gl.bindFramebuffer(gl.FRAMEBUFFER, dst ? dst.fb : null);
     gl.viewport(0, 0, dst ? dst.w : this.w, dst ? dst.h : this.h);
+    // Tells tiled (phone) GPUs not to load the old contents back in first.
+    gl.invalidateFramebuffer(gl.FRAMEBUFFER, [dst ? gl.COLOR_ATTACHMENT0 : gl.COLOR]);
     let unit = 0;
     for (const [k, v] of Object.entries(uniforms)) {
       const x = u[k];
@@ -128,32 +143,88 @@ export class Pipeline {
     this.#draw('BOX', dst, { uTex: tmp, uStep: [0, 1 / dst.h], uR: r });
   }
 
-  /** Upload a frame, measure it, and merge it into the running average. */
-  ingest(source, { cap = 8, burst = false } = {}) {
-    const gl = this.gl, z = this.zoom, { thumb } = this.t, { w: tw, h: th } = thumb, px = this.px;
+  /* ---------- reading back ---------- */
+
+  #readNow(target, out) {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fb);
+    gl.readPixels(0, 0, target.w, target.h, gl.RGBA, gl.UNSIGNED_BYTE, out);
+    return out;
+  }
+
+  // Start copying a target without waiting for the GPU; #collect picks it up on a
+  // later frame. Frames are only submitted once the last finished, so it is ready.
+  #readLater(name, target) {
+    const gl = this.gl, b = (this.pending[name] ??= { buf: gl.createBuffer() });
+    b.size = target.w * target.h * 4;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fb);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, b.buf);
+    gl.bufferData(gl.PIXEL_PACK_BUFFER, b.size, gl.STREAM_READ);
+    gl.readPixels(0, 0, target.w, target.h, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    b.full = true;
+  }
+
+  #collect(name) {
+    const gl = this.gl, b = this.pending[name];
+    if (!b?.full) return null;
+    const out = new Uint8Array(b.size);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, b.buf);
+    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, out);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    b.full = false;
+    return out;
+  }
+
+  #forget() { for (const b of Object.values(this.pending ?? {})) b.full = false; }
+
+  // Slow-moving estimates: stops the fog colour flickering between frames.
+  #learn(px) {
+    const now = analyse(px, this.t.thumb.w, this.t.thumb.h), s = this.stats, k = 0.28;
+    if (!s) { this.stats = now; return; }
+    s.airlight = s.airlight.map((v, i) => lerp(v, now.airlight[i], k));
+    for (const f of ['luma', 'haze', 'fog', 'night']) s[f] = lerp(s[f], now[f], k);
+  }
+
+  #setLevels(px, jump) {
+    const lv = levels(px);
+    this.lv = this.lv && !jump ? this.lv.map((v, i) => lerp(v, lv[i], 0.3)) : lv;
+  }
+
+  /* ---------- one frame ---------- */
+
+  /**
+   * Upload a frame and measure it. With `merge`, also line it up with earlier
+   * frames and average them: worth its cost in fog and dark, skipped otherwise.
+   */
+  ingest(source, { cap = 8, burst = false, merge = burst } = {}) {
+    const gl = this.gl, zoom = this.zoom, { thumb } = this.t, { w: tw, h: th } = thumb;
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.src);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
-    // Shrink on the GPU and read back only the thumbnail. Reading the video through
-    // a 2D canvas instead makes the browser convert every full-size frame on the CPU.
-    this.#draw('THUMB', thumb, { uSrc: this.src, uPx: [1 / tw, 1 / th], uZoom: z });
-    gl.readPixels(0, 0, tw, th, gl.RGBA, gl.UNSIGNED_BYTE, px);
-    const luma = toLuma(px, tw, th);
-    if (!this.stats) this.stats = analyse(px, tw, th);
-    else if (this.frames % 4 === 0) { // smoothed anyway, so no need to spend time on every frame
-      const now = analyse(px, tw, th);
-      // Slow-moving estimates: stops the fog colour flickering between frames.
-      const s = this.stats, k = 0.28;
-      s.airlight = s.airlight.map((v, i) => lerp(v, now.airlight[i], k));
-      for (const f of ['luma', 'haze', 'fog', 'night']) s[f] = lerp(s[f], now[f], k);
+    const shrink = () => this.#draw('THUMB', thumb, { uSrc: this.src, uPx: [1 / tw, 1 / th], uZoom: zoom });
+
+    if (!merge) {
+      if (!this.stats) { shrink(); this.#learn(this.#readNow(thumb, this.px)); }
+      else if (this.frames % 4 === 0) { shrink(); this.#readLater('thumb', thumb); }
+      else { const px = this.#collect('thumb'); if (px) this.#learn(px); }
+      this.base = { uTex: this.src, uBaseZoom: zoom };
+      this.prevLuma = null;
+      this.fresh = true; // if merging starts later, start it clean
+      this.frames++;
+      return true;
     }
 
-    let cur = [0, 0], hist = [0, 0], reset = this.fresh, skip = false;
+    shrink();
+    const px = this.#readNow(thumb, this.px), luma = toLuma(px, tw, th);
+    if (!this.stats || this.frames % 4 === 0) this.#learn(px);
+
+    let cur = [0, 0], hist = [0, 0];
     const toUv = (d) => [d[0] / tw, d[1] / th];
     if (!this.fresh && burst) {
       const d = estimateShift(this.refLuma, luma, tw, th);
-      if (d) cur = toUv(d); else skip = this.frames > 0 && this.#differs(this.refLuma, luma);
+      if (d) cur = toUv(d); else if (this.#differs(this.refLuma, luma)) return false;
     } else if (!this.fresh) {
       const d = estimateShift(luma, this.prevLuma, tw, th);
       // Below a twentieth of a pixel, re-sampling costs more than it gains.
@@ -161,15 +232,17 @@ export class Pipeline {
     }
     if (this.fresh) this.refLuma = luma;
     this.prevLuma = luma;
-    if (skip) return false;
 
+    this.t.histA ??= this.#target(this.w, this.h);
+    this.t.histB ??= this.#target(this.w, this.h);
     const { histA, histB } = this.t;
     this.#draw('MERGE', histB, {
       uSrc: this.src, uHist: histA, uPx: [1 / this.w, 1 / this.h],
-      uCurShift: cur, uHistShift: hist, uZoom: z, uCap: cap, uReset: reset ? 1 : 0,
+      uCurShift: cur, uHistShift: hist, uZoom: zoom, uCap: cap, uReset: this.fresh ? 1 : 0,
     });
     this.t.histA = histB;
     this.t.histB = histA;
+    this.base = { uTex: histB, uBaseZoom: 1 };
     this.fresh = false;
     this.frames++;
     return true;
@@ -181,79 +254,71 @@ export class Pipeline {
     return s / a.length > 0.04;
   }
 
-  /**
-   * Run the enhancement on the merged frame and draw it.
-   * k: { fog, light, noise, detail, colour } each 0..1, local: 0..1 (night fog).
-   * sync: measure this frame's own levels now, for stills.
-   */
-  render(k, { split = 0, sync = false } = {}) {
-    const t = this.t, { airlight } = this.stats;
-    const low = t.low, sx = [1 / low.w, 0], sy = [0, 1 / low.h], uPx = [1 / this.w, 1 / this.h];
-    const omega = 0.95 * k.fog;
-    const fog = { uA: airlight, uLocal: k.local, uOmega: omega, uT0: lerp(0.1, 0.25, k.local) };
-
-    this.#draw('DENOISE', t.clean, { uTex: t.histA, uPx, uAmount: k.noise });
-
-    if (omega >= 0.01) {
-      this.#draw('DOWN', low, { uTex: t.clean, uPx: [sx[0], sy[1]] });
+  // How thick the fog is everywhere, as guided-filter coefficients.
+  #mapFog(fog, thickness) {
+    const t = this.t, { low } = t, sx = [1 / low.w, 0], sy = [0, 1 / low.h];
+    this.#draw('DOWN', low, { ...this.base, uPx: [sx[0], sy[1]] });
+    if (fog.uLocal > 0) {
       this.#draw('MAXF', t.x, { uTex: low, uStep: sx });
       this.#draw('MAXF', t.y, { uTex: t.x, uStep: sy });
       this.#box(t.y, t.x, t.amb, 16);
-      this.#draw('DARK_H', t.x, { uTex: low, uAmb: t.amb, uStep: sx, ...fog });
-      this.#draw('DARK_V', t.y, { uTex: t.x, uGuide: low, uStep: sy, ...fog });
-      this.#box(t.y, t.x, t.fogAB, 16);
-      this.#draw('COEFF', t.y, { uTex: t.fogAB, uEps: 1e-3 });
-      this.#box(t.y, t.x, t.fogAB, 16);
     }
-    this.#draw('DEHAZE', t.clear, { uTex: t.clean, uAB: t.fogAB, uAmb: t.amb, ...fog });
+    if (!thickness) return;
+    this.#draw('DARK_H', t.x, { uTex: low, uAmb: t.amb, uStep: sx, ...fog });
+    this.#draw('DARK_V', t.y, { uTex: t.x, uGuide: low, uStep: sy });
+    this.#box(t.y, t.x, t.fogAB, 16);
+    this.#draw('COEFF', t.y, { uTex: t.fogAB, uEps: 1e-3 });
+    this.#box(t.y, t.x, t.fogAB, 16);
+  }
 
-    this.#draw('DOWN', low, { uTex: t.clear, uPx: [sx[0], sy[1]] });
-    this.#draw('ILLUM', t.y, { uTex: low });
+  // How bright each area is once the fog is gone, plus the overall tone range.
+  #mapLight(fog) {
+    const t = this.t;
+    this.#draw('DEHAZE', t.clear, { uTex: t.low, uFogAB: t.fogAB, uAmb: t.amb, ...fog });
+    this.#draw('ILLUM', t.y, { uTex: t.clear });
     this.#box(t.y, t.x, t.litAB, 10);
     this.#draw('COEFF', t.y, { uTex: t.litAB, uEps: 4e-3 });
     this.#box(t.y, t.x, t.litAB, 10);
+    this.#draw('DOWN', t.meter, { uTex: t.clear, uBaseZoom: 1, uPx: [1 / t.meter.w, 1 / t.meter.h] });
+  }
 
-    this.#draw('DOWN', t.meter, { uTex: low, uPx: [1 / t.meter.w, 1 / t.meter.h] });
-    this.#meter(sync || !this.lv);
+  /**
+   * Draw the enhanced picture.
+   * k: { fog, light, noise, detail, colour } each 0..1, local: 0..1 (night fog).
+   * maps: 'now' works everything out for this frame (stills, photos);
+   *       'live' spreads the map work over three frames;
+   *       'keep' only redraws, for moving the slider or the 3D view.
+   * overlay: 0 none, 1 outlines, 2 depth. tilt: parallax shift, in picture widths.
+   */
+  render(k, { split = 0, maps = 'live', overlay = 0, tilt = [0, 0] } = {}) {
+    const t = this.t;
+    const fog = { uA: this.stats.airlight, uLocal: k.local, uOmega: k.fog, uT0: lerp(0.1, 0.25, k.local) };
+    if (!this.mapped) maps = 'now';
+    const step = this.frames % 3;
+    if (maps === 'now' || (maps === 'live' && step === 0)) this.#mapFog(fog, maps === 'now' || overlay === 2 || k.fog >= 0.01);
+    if (maps === 'now' || (maps === 'live' && step === 1)) {
+      const px = maps === 'live' && this.#collect('meter');
+      if (px) this.#setLevels(px, false);
+      this.#mapLight(fog);
+      if (maps === 'now') this.#setLevels(this.#readNow(t.meter, new Uint8Array(t.meter.w * t.meter.h * 4)), true);
+      else this.#readLater('meter', t.meter);
+    }
+    this.mapped = true;
 
     // Stretch tones only as far as fog removal or brightening calls for it.
     const amount = Math.max(k.fog, k.light);
     const uLevels = [lerp(0, Math.min(this.lv[0], 0.3), amount * 0.9), lerp(1, Math.max(this.lv[1], 0.3), amount * 0.9)];
-    this.#draw('FINAL', null, {
-      uTex: t.clear, uAB: t.litAB, uSrc: this.src, uPx, uLevels,
+    // In good light, live video gets a filter with fewer reads.
+    this.#draw(maps === 'live' && k.light < 0.45 ? 'FINAL_LITE' : 'FINAL', null, {
+      ...this.base, ...fog, uFogAB: t.fogAB, uLitAB: t.litAB, uAmb: t.amb, uSrc: this.src,
+      uPx: [1 / this.w, 1 / this.h], uLevels, uNoise: k.noise,
       uBoost: k.light, uSharp: k.detail * 2.5, uSat: 1 + (k.colour - 0.5) * 1.2,
-      uSplit: split, uZoom: this.zoom, uTime: (this.frames % 64) / 10,
+      uSplit: split, uZoom: this.zoom, uTime: (this.frames % 64) / 10, uOverlay: overlay, uTilt: tilt,
     });
     const gl = this.gl;
     if (this.fence) gl.deleteSync(this.fence);
     this.fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     gl.flush();
-  }
-
-  // Read tone levels back through a pixel buffer so the GPU never stalls.
-  #meter(sync) {
-    const gl = this.gl, { w, h, fb } = this.t.meter, size = w * h * 4;
-    const take = (px) => {
-      const lv = levels(px);
-      this.lv = this.lv && !sync ? this.lv.map((v, i) => lerp(v, lv[i], 0.12)) : lv;
-    };
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-    const px = new Uint8Array(size);
-    if (sync) {
-      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
-      take(px);
-      return;
-    }
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.pbo);
-    // Frames are only submitted once the last one finished, so its result is ready.
-    if (this.metered === size) {
-      gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, px);
-      take(px);
-    }
-    gl.bufferData(gl.PIXEL_PACK_BUFFER, size, gl.STREAM_READ);
-    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, 0);
-    this.metered = size;
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
   }
 
   /** True while the GPU is still working through the previous frame. */
