@@ -22,12 +22,21 @@
   <symbol id="i-photo" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 17 5-5 4 4 3-3 4 4M15.5 9v.1"/></symbol>
   <symbol id="i-flip" viewBox="0 0 24 24"><path d="M4 11a8 8 0 0 1 14-4l2 2M20 4v5h-5M20 13a8 8 0 0 1-14 4l-2-2M4 20v-5h5"/></symbol>
   <symbol id="i-adjust" viewBox="0 0 24 24"><path d="M4 8h9M19 8h1M4 16h1M11 16h9"/><circle cx="16" cy="8" r="2.5"/><circle cx="8" cy="16" r="2.5"/></symbol>
+  <symbol id="i-stand" viewBox="0 0 24 24"><path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M12 21V4M5 11l7-7 7 7"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 24 24"><path d="M6 21V4h12l-3 4 3 4H6"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M6 5v14l10-7zM18 5v14"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path d="M18 5v14L8 12zM6 5v14"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M4 6h11M4 11h11M4 16h6M16 18V9l4 1"/><circle cx="14" cy="18" r="2"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
 </svg>
 
 <header>
   <h1>Foglamp</h1>
   <button class="icon" id="torch" aria-pressed="false" aria-label="Phone light" hidden><svg><use href="#i-torch"/></svg></button>
+  <button class="icon" data-enter-stand aria-label="Stand view, full screen"><svg><use href="#i-stand"/></svg></button>
   <button class="icon" id="compare" aria-pressed="true" aria-label="Compare with original"><svg><use href="#i-compare"/></svg></button>
   <button class="icon" id="info" aria-label="How it works"><svg><use href="#i-info"/></svg></button>
 </header>
@@ -41,6 +50,24 @@
   </div>
   <p id="status" role="status"></p>
 </main>
+
+<aside id="dash" aria-label="Stand view" hidden>
+  <div id="clock"><b id="time"></b><span id="time-extra"></span></div>
+  <button id="turn" hidden aria-describedby="turn-eta">
+    <svg id="turn-arrow" aria-hidden="true"><use id="turn-icon" href="#i-arrow"/></svg>
+    <span><b id="turn-distance"></b><span id="turn-road"></span><small id="turn-eta"></small></span>
+  </button>
+  <div id="music">
+    <div id="yt-box"><div id="yt"></div></div>
+    <p id="music-note"></p>
+    <div id="music-controls">
+      <button class="icon" id="music-prev" aria-label="Previous song"><svg><use href="#i-prev"/></svg></button>
+      <button class="icon" id="music-play" aria-label="Play"><svg><use href="#i-play"/></svg></button>
+      <button class="icon" id="music-next" aria-label="Next song"><svg><use href="#i-next"/></svg></button>
+      <button class="icon" id="music-change" aria-label="Change music"><svg><use href="#i-list"/></svg></button>
+    </div>
+  </div>
+</aside>
 
 <footer>
   <div id="modes" role="radiogroup" aria-label="Filter">
@@ -62,7 +89,16 @@
   <div id="start">
     <p>Point your phone into fog or the dark and see more of what is there. The picture never leaves your device.</p>
     <button class="primary" id="start-camera">Start camera</button>
-    <button class="secondary" data-open>Open a photo</button>
+    <div class="pair">
+      <button class="secondary" data-enter-stand>Stand view</button>
+      <button class="secondary" data-open>Open a photo</button>
+    </div>
+  </div>
+
+  <div id="stand-bar">
+    <button class="secondary" id="stand-nav">Directions</button>
+    <button class="secondary" id="stand-music">Music</button>
+    <button class="secondary" id="stand-exit">Exit</button>
   </div>
 
   <div id="controls">
@@ -94,6 +130,44 @@
   </div>
 </dialog>
 
+<dialog id="stand-intro" aria-labelledby="stand-title">
+  <h2 id="stand-title">Stand view</h2>
+  <p>The camera fills the screen and the screen stays on. Tap the picture to show the controls.</p>
+  <p><strong>Watch the road, not this screen.</strong> The picture is slightly delayed and can miss people and cars, above all in fog. Set up music and directions while parked.</p>
+  <div class="row"><button class="primary" id="stand-ok">Open Stand view</button><button class="secondary" data-close>Cancel</button></div>
+</dialog>
+
+<dialog id="music-dialog" aria-labelledby="music-title">
+  <button class="icon" data-close aria-label="Close"><svg><use href="#i-close"/></svg></button>
+  <h2 id="music-title">Music</h2>
+  <form id="music-form">
+    <label for="music-link">Link to a song, album or playlist</label>
+    <div class="field"><input id="music-link" inputmode="url" autocomplete="off" placeholder="music.youtube.com/playlist?list=…"><button type="button" class="secondary" id="music-paste">Paste</button></div>
+    <p class="error" id="music-error" role="alert"></p>
+    <button class="primary">Play</button>
+  </form>
+  <div id="music-recent" class="choices"></div>
+  <p>In YouTube Music, open a playlist and choose Share, then Copy link. The playlist must be public or unlisted. Some songs only play in YouTube’s own app and are skipped.</p>
+  <div class="row"><a class="secondary" href="https://music.youtube.com/" target="_blank" rel="noopener">Open YouTube Music</a><button class="secondary" id="music-stop">Turn music off</button></div>
+</dialog>
+
+<dialog id="nav-dialog" aria-labelledby="nav-title">
+  <button class="icon" data-close aria-label="Close"><svg><use href="#i-close"/></svg></button>
+  <h2 id="nav-title">Directions</h2>
+  <form id="nav-form">
+    <label for="nav-query">Where to?</label>
+    <div class="field"><input id="nav-query" type="search" autocomplete="off" enterkeyhint="search" placeholder="Place or address"><button class="primary" id="nav-search">Search</button></div>
+    <p class="error" id="nav-error" role="alert"></p>
+  </form>
+  <div id="nav-results" class="choices"></div>
+  <label class="check"><input type="checkbox" id="nav-voice"> Speak the turns</label>
+  <button class="secondary" id="nav-end">End directions</button>
+  <h3>Use Google Maps instead</h3>
+  <p>This starts navigation in Google Maps, with live traffic. On Android, go to your home screen and come back here: Maps shrinks to a small floating window you can drag to a corner.</p>
+  <button class="secondary" id="nav-google">Start in Google Maps</button>
+  <p><small>Directions here have no live traffic. Your search, location and destination go to Photon and OSRM, which use © OpenStreetMap data. The camera picture is never sent.</small></p>
+</dialog>
+
 <dialog id="about" aria-labelledby="about-title">
   <button class="icon" data-close aria-label="Close"><svg><use href="#i-close"/></svg></button>
   <h2 id="about-title">How it works</h2>
@@ -115,7 +189,7 @@
     <li><a href="https://arxiv.org/abs/2001.06826">Zero-DCE light curves</a>, Guo and others, 2020</li>
     <li><a href="https://arxiv.org/abs/1910.11336">Handheld photography in very low light</a>, Liba and others, 2019</li>
   </ul>
-  <p>Photos and video are processed on your device and are never uploaded. <a href="https://github.com/faizdevx/foglamp">Source code</a></p>
+  <p>Photos and video are processed on your device and are never uploaded. Music loads from YouTube, and directions send your location to map services, only if you turn them on. <a href="https://github.com/faizdevx/foglamp">Source code</a></p>
 </dialog>
 
 <script type="module" src="js/app.js"></script>

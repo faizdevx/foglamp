@@ -4,6 +4,7 @@
   "description": "A camera that clears fog and brightens the dark.",
   "start_url": "./",
   "display": "standalone",
+  "share_target": { "action": "./", "method": "GET", "enctype": "application/x-www-form-urlencoded", "params": { "title": "title", "text": "text", "url": "url" } },
   "background_color": "#22313a",
   "theme_color": "#22313a",
   "icons": [

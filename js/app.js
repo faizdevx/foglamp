@@ -1,4 +1,5 @@
 import { Pipeline } from './pipeline.js';
+import * as stand from './stand.js';
 
 const $ = (id) => document.getElementById(id);
 const all = (sel) => document.querySelectorAll(sel);
@@ -20,7 +21,7 @@ let pipe, mode = 'auto', overrides = {}, split = 0.5, compare = true, touched = 
 let still = null; // the open photo or sample, as a canvas
 let stream = null, track = null, caps = {}, facing = 'environment', zoom = 1;
 let quality = 1, ceiling = 0, floor = QUALITY.length - 1; // index into QUALITY, and its limits
-let samples = [], before = 0, cost = 0;
+let samples = [], before = 0, cost = 0, judged = 0;
 let waiting = null, started = 0, lastTime = -1, delay = 0, shown = [];
 let burst = null, recorder = null, wakeLock = null;
 let request = 0; // bumped whenever the picture source changes; stale work checks it
@@ -57,7 +58,7 @@ function describe() {
     const s = Math.floor((performance.now() - recorder.started) / 1000);
     return status(`Recording ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`);
   }
-  if (mode !== 'auto') return status('');
+  if (mode !== 'auto' || stand.active) return status('');
   const { fog, night } = pipe.stats;
   status(night > 0.5 ? 'Dark scene, brightening' : fog > 0.6 ? 'Thick fog, clearing' : fog > 0.2 ? 'Light haze, clearing' : '');
 }
@@ -72,7 +73,8 @@ function draw(opts = {}) {
 
 function layout() {
   if (!pipe.w) return;
-  const k = Math.min(view.clientWidth / pipe.w, view.clientHeight / pipe.h);
+  // Stand view fills the screen; everywhere else the whole picture is shown.
+  const k = Math[stand.active ? 'max' : 'min'](view.clientWidth / pipe.w, view.clientHeight / pipe.h);
   stage.style.width = Math.round(pipe.w * k) + 'px';
   stage.style.height = Math.round(pipe.h * k) + 'px';
 }
@@ -137,6 +139,10 @@ function adapt(ms) {
   cost = cost ? cost + 0.2 * (ms - cost) : ms; // for the debug readout only
   if (DEBUG) showDebug();
   if (burst || recorder) { samples = []; return; }
+  if (performance.now() - judged > 90000) { // phones slow down as they warm up, so think again
+    judged = performance.now();
+    floor = QUALITY.length - 1;
+  }
   samples.push(ms);
   const warm = 4, need = warm + (ms > BUDGET * 4 ? 1 : 9);
   if (samples.length < need) return;
@@ -168,6 +174,8 @@ function showDebug() {
 function frame() {
   if (video.readyState < 2 || !video.videoWidth || video.currentTime === lastTime) return false;
   lastTime = video.currentTime;
+  progress.at = performance.now();
+  retries = 0;
   const srcW = video.videoWidth, srcH = video.videoHeight;
 
   if (burst) {
@@ -221,12 +229,18 @@ async function startCamera() {
   } catch (e) {
     if (id !== request) return;
     stopTracks();
+    if (stand.active && e.name !== 'NotAllowedError' && retries++ < 5) {
+      status('Reconnecting camera');
+      return setTimeout(() => { if (id === request) startCamera(); }, 1500);
+    }
+    stand.exit();
     showSample();
     return status(CAMERA_ERRORS[e.name] ?? `The camera didn’t start (${e.name}). Reload the page and try again.`, true);
   }
   caps = track.getCapabilities?.() ?? {};
   track.addEventListener('ended', () => {
-    if (id === request) leaveCamera('The camera was disconnected. Press Start camera to reconnect.');
+    if (id !== request) return;
+    if (stand.active) startCamera(); else leaveCamera('The camera was disconnected. Press Start camera to reconnect.');
   });
   still = null;
   lastTime = -1;
@@ -235,6 +249,7 @@ async function startCamera() {
   started = before = delay = cost = 0;
   samples = [];
   pipe.reset();
+  progress.at = performance.now();
   body.dataset.view = 'camera';
   setCompare(false);
   status('');
@@ -246,9 +261,36 @@ async function startCamera() {
   keepAwake();
 }
 
+// The system drops the lock whenever it likes (other app opened, battery saver),
+// so ask again each time the page is back in view.
 async function keepAwake() {
-  wakeLock = await navigator.wakeLock?.request('screen').catch(() => null);
+  if (!track || document.hidden || (wakeLock && !wakeLock.released)) return;
+  try {
+    const lock = await navigator.wakeLock.request('screen');
+    if (track) wakeLock = lock; else lock.release();
+  } catch {
+    if (stand.active && !keepAwake.told) {
+      keepAwake.told = true;
+      status('This phone may turn the screen off. Turn off battery saver to keep it on.');
+      setTimeout(() => status(''), 6000);
+    }
+  }
 }
+
+// Runs while the camera is on: recovers from a stream that silently stopped.
+// Judged by frames arriving: the video's own clock keeps running on a dead stream.
+let progress = { at: 0 }, retries = 0;
+setInterval(() => {
+  if (!track || document.hidden) { progress.at = performance.now(); return; }
+  keepAwake();
+  if (track.readyState === 'ended' || performance.now() - progress.at > 4000) {
+    progress.at = performance.now();
+    burst?.reject(new Error('camera stopped'));
+    burst = null;
+    recorder?.stop();
+    startCamera();
+  }
+}, 1000);
 
 function stopTracks() {
   stream?.getTracks().forEach((t) => t.stop());
@@ -508,12 +550,16 @@ function bind() {
   for (const n of KNOBS) $('k-' + n).oninput = (e) => { overrides[n] = e.target.value / 100; refresh(); };
   $('reset').onclick = () => { overrides = {}; refresh(); };
 
+  for (const b of all('[data-enter-stand]')) b.onclick = stand.enter;
+  stage.addEventListener('click', () => { if (stand.active) stand.tap(); });
   bindPointers();
   view.ondragover = (e) => e.preventDefault();
   view.ondrop = (e) => { e.preventDefault(); openPhoto(e.dataTransfer.files[0]); };
   new ResizeObserver(layout).observe(view);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden || !track) return;
+    progress.at = performance.now();
+    if (track.readyState === 'ended') return startCamera();
     video.play().catch(() => {});
     pipe.reset();
     keepAwake();
@@ -553,7 +599,13 @@ try {
   status('This browser is missing the graphics features Foglamp needs (WebGL 2). Try an up-to-date Chrome, Edge or Safari.', true);
 }
 if (pipe) {
+  const shared = stand.init({
+    status,
+    onEnter() { if (recorder) recorder.stop(); if (!track) startCamera(); else { setCompare(false); status(''); } layout(); },
+    onExit() { layout(); },
+  });
   bind();
   await showSample();
+  if (shared) status(shared);
   sweep();
 }
