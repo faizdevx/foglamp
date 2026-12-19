@@ -12,12 +12,16 @@ const PRESETS = {
 };
 const SAMPLES = { auto: 'fog', fog: 'fog', night: 'night', nightfog: 'night-fog' };
 const KNOBS = ['fog', 'light', 'noise', 'detail', 'colour'];
-const QUALITY = [1280, 960, 720, 540]; // live long edge; steps down on slow phones
+const QUALITY = [1280, 960, 720, 540, 400]; // live long edge in pixels
+const BUDGET = 30; // ms per live frame, to keep up with a 30 fps camera
+const DEBUG = new URLSearchParams(location.search).has('debug');
 
 let pipe, mode = 'auto', overrides = {}, split = 0.5, compare = true, touched = false;
 let still = null; // the open photo or sample, as a canvas
 let stream = null, track = null, caps = {}, facing = 'environment', zoom = 1;
-let quality = 0, seen = 0, skipped = 0, lastTime = -1;
+let quality = 1, ceiling = 0, floor = QUALITY.length - 1; // index into QUALITY, and its limits
+let samples = [], before = 0, cost = 0;
+let waiting = null, started = 0, lastTime = -1, delay = 0, shown = [];
 let burst = null, recorder = null, wakeLock = null;
 let request = 0; // bumped whenever the picture source changes; stale work checks it
 
@@ -36,6 +40,7 @@ function settings() {
 }
 
 function syncSliders(k) {
+  if ($('adjust-panel').hidden) return;
   for (const n of KNOBS) if (!(n in overrides)) $('k-' + n).value = Math.round(k[n] * 100);
 }
 
@@ -82,7 +87,7 @@ function drawStill(long = QUALITY[0], opts = {}) {
   setSize(still.width, still.height, long);
   pipe.reset();
   pipe.zoom = 1;
-  pipe.ingest(still, { srcW: still.width, srcH: still.height });
+  pipe.ingest(still);
   draw({ sync: true, ...opts });
 }
 
@@ -93,25 +98,82 @@ function refresh() {
 /* ---------- live loop ---------- */
 
 function nextFrame(id) {
-  const go = () => {
+  const go = (now, meta) => {
     if (id !== request) return;
-    try { frame(); } finally { nextFrame(id); }
+    nextFrame(id);
+    waiting = { id, captured: meta?.captureTime };
+    pump();
   };
   if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(go);
   else requestAnimationFrame(go);
 }
 
+// Draw the newest frame the moment the GPU is free. Never queue frames up, and
+// never throw one away just because it arrived while the last was finishing.
+let polling = 0;
+function pump() {
+  clearTimeout(polling);
+  if (started && !pipe.busy) {
+    const ms = performance.now() - started;
+    started = 0;
+    adapt(ms);
+  }
+  if (!started && waiting) {
+    const { id, captured } = waiting;
+    waiting = null;
+    if (id !== request) return;
+    const t = performance.now();
+    if (frame()) {
+      started = t;
+      if (captured) delay += 0.1 * (performance.now() - captured - delay);
+    }
+  }
+  if (started) polling = setTimeout(pump, 2);
+}
+
+// Keep live frames inside the budget by changing resolution. Judged on the median
+// of a few frames, after a short warm-up, so one hiccup can't blur the picture.
+function adapt(ms) {
+  cost = cost ? cost + 0.2 * (ms - cost) : ms; // for the debug readout only
+  if (DEBUG) showDebug();
+  if (burst || recorder) { samples = []; return; }
+  samples.push(ms);
+  const warm = 4, need = warm + (ms > BUDGET * 4 ? 1 : 9);
+  if (samples.length < need) return;
+  const mid = samples.slice(warm).sort((x, y) => x - y)[(samples.length - warm) >> 1];
+
+  if (before && mid > before * 0.88) {
+    quality--; // shrinking didn't help: pixels aren't what is slow here
+    floor = quality;
+    before = 0;
+  } else if (mid > BUDGET && quality < floor) {
+    before = mid;
+    quality++;
+    ceiling = quality; // don't bounce back up
+  } else {
+    before = 0;
+    if (samples.length < 45) return;
+    if (quality > ceiling && mid < BUDGET * 0.5) quality--;
+  }
+  samples = [];
+}
+
+function showDebug() {
+  const now = performance.now();
+  shown = [...shown.filter((t) => now - t < 1000), now];
+  status(`${shown.length} fps, ${cost.toFixed(0)} ms work, ${pipe.w}x${pipe.h}` + (delay ? `, ${delay.toFixed(0)} ms from camera` : ''));
+}
+
+/** Process the current video frame. Returns false if there was nothing new. */
 function frame() {
-  if (video.readyState < 2 || !video.videoWidth || video.currentTime === lastTime) return;
+  if (video.readyState < 2 || !video.videoWidth || video.currentTime === lastTime) return false;
   lastTime = video.currentTime;
-  if (pipe.busy) { skipped++; return; }
-  seen++;
   const srcW = video.videoWidth, srcH = video.videoHeight;
 
   if (burst) {
     if (!recorder) setSize(srcW, srcH, 1920);
-    if (burst.count === 0) pipe.reset();
-    if (pipe.ingest(video, { srcW, srcH, cap: burst.want, burst: true })) burst.count++;
+    if (burst.count === 0) pipe.restart();
+    if (pipe.ingest(video, { cap: burst.want, burst: true })) burst.count++;
     $('shutter').style.setProperty('--p', (100 * burst.count) / burst.want);
     const done = burst.count >= burst.want || performance.now() - burst.started > burst.limit;
     draw(done ? { sync: true, split: 0 } : {});
@@ -120,17 +182,15 @@ function frame() {
       burst = null;
       canvas.toBlob((blob) => b.resolve({ blob, count: b.count }), 'image/jpeg', 0.95);
     }
-    return;
+    return true;
   }
 
   if (!recorder) setSize(srcW, srcH, QUALITY[quality]);
-  pipe.ingest(video, { srcW, srcH });
+  // Averaging hides grain but makes movement trail, so average less in good light.
+  pipe.ingest(video, { cap: pipe.stats ? 3 + 5 * pipe.stats.night : 3 });
   draw();
-  describe();
-  if (seen + skipped >= 60) {
-    if (skipped > seen && quality < QUALITY.length - 1 && !recorder) quality++;
-    seen = skipped = 0;
-  }
+  if (!DEBUG) describe();
+  return true;
 }
 
 /* ---------- camera ---------- */
@@ -171,7 +231,9 @@ async function startCamera() {
   still = null;
   lastTime = -1;
   zoom = pipe.zoom = 1;
-  seen = skipped = 0;
+  waiting = null;
+  started = before = delay = cost = 0;
+  samples = [];
   pipe.reset();
   body.dataset.view = 'camera';
   setCompare(false);
@@ -224,7 +286,7 @@ function setZoom(z) {
   const lens = caps.zoom ? clamp(zoom, caps.zoom.min, caps.zoom.max) : 1;
   if (caps.zoom) track.applyConstraints({ advanced: [{ zoom: lens }] }).catch(() => {});
   const digital = Math.max(1, zoom / lens);
-  if (digital !== pipe.zoom) { pipe.zoom = digital; pipe.reset(); }
+  if (digital !== pipe.zoom) { pipe.zoom = digital; pipe.restart(); }
 }
 
 /* ---------- photos and video ---------- */
@@ -241,7 +303,7 @@ async function takePhoto() {
     const { blob, count } = await new Promise((resolve, reject) => {
       burst = { want, count: 0, started: performance.now(), limit: want > 8 ? 4000 : 1500, resolve, reject };
     });
-    pipe.reset();
+    pipe.restart();
     if (!blob) throw new Error('empty capture');
     review(blob, 'jpg', count > 1 ? `Combined from ${count} frames.` : '');
   } catch {
@@ -428,6 +490,7 @@ function bind() {
     const open = $('adjust-panel').hidden;
     $('adjust-panel').hidden = !open;
     for (const x of all('[data-adjust]')) x.setAttribute('aria-expanded', open);
+    if (pipe.stats) syncSliders(settings());
   };
   for (const b of all('[data-open]')) b.onclick = () => $('file').click();
   for (const b of all('[data-close]')) b.onclick = () => b.closest('dialog').close();

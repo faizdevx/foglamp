@@ -54,15 +54,15 @@ void main() {
   float n = texture(uHist, hp).a;
   if (!curIn) { o = vec4(h.rgb, n); return; }
   vec3 mc = cur * 2., mh = h.rgb * 2.;
-  for (int i = 0; i < 8; i++) {
-    vec2 d = vec2[8](vec2(1,0), vec2(-1,0), vec2(0,1), vec2(0,-1), vec2(1.5,1.5), vec2(-1.5,1.5), vec2(1.5,-1.5), vec2(-1.5,-1.5))[i] * uPx;
-    mc += src(cp + d);
-    mh += texture(uHist, hp + d).rgb;
+  for (int i = 0; i < 4; i++) { // each tap lands between pixels, so it averages four
+    vec2 d = vec2[4](vec2(1.5,.5), vec2(-.5,1.5), vec2(-1.5,-.5), vec2(.5,-1.5))[i] * uPx;
+    mc += src(cp + d) * 2.;
+    mh += texture(uHist, hp + d).rgb * 2.;
   }
   vec3 e = abs(mc - mh) / 10.;
   float diff = max(e.r, max(e.g, e.b));
   // Sensor noise grows with signal, so the "did it really move" test does too.
-  float tol = .01 + .035 * sqrt(luma(mh) / 10.);
+  float tol = .012 + .042 * sqrt(luma(mh) / 10.);
   n = min(n * (1. - smoothstep(tol, tol * 2.5, diff)) + 1., uCap);
   o = vec4(mix(h.rgb, cur, 1. / n), n);
 }`;
@@ -81,13 +81,25 @@ void main() {
   float ky = 1. / (2. * s * s + 1e-6), kc = ky / 9.;
   float ys = 0., yw = 0., cw = 0.; vec3 cs = vec3(0.);
   for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) {
-    if (abs(i) + abs(j) == 4) continue;
+    if (abs(i) + abs(j) > 2) continue;
     vec3 q = texture(uTex, uv + vec2(i, j) * uPx).rgb;
     float y = luma(q), g = exp(-float(i * i + j * j) / 5.), d = (y - y0) * (y - y0);
     float a = g * exp(-d * ky), b = g * exp(-d * kc);
     ys += a * y; yw += a; cs += b * (q - y); cw += b;
   }
   o = vec4(ys / yw + cs / cw, 1.);
+}`;
+
+// Small copy of the camera frame for the CPU to measure.
+export const THUMB = HEAD + `
+uniform sampler2D uSrc;
+uniform vec2 uPx;
+uniform float uZoom;
+void main() {
+  vec3 s = vec3(0.);
+  for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++)
+    s += texture(uSrc, (uv + (vec2(i, j) - 1.5) * .25 * uPx - .5) / uZoom + .5).rgb;
+  o = vec4(s / 16., 1.);
 }`;
 
 export const DOWN = HEAD + `
@@ -113,8 +125,12 @@ void main() {
 export const BOX = HEAD + `
 uniform sampler2D uTex; uniform vec2 uStep; uniform int uR;
 void main() {
-  vec4 s = vec4(0.);
-  for (int i = -uR; i <= uR; i++) s += texture(uTex, uv + float(i) * uStep);
+  // Sampling between pixels reads two at once. uR must be even.
+  vec4 s = texture(uTex, uv);
+  for (int i = 1; i < uR; i += 2) {
+    vec2 d = (float(i) + .5) * uStep;
+    s += 2. * (texture(uTex, uv + d) + texture(uTex, uv - d));
+  }
   o = s / float(2 * uR + 1);
 }`;
 
@@ -211,7 +227,3 @@ void main() {
   c += (hash(gl_FragCoord.xy) - .5) / 255.;
   o = vec4(clamp(c, 0., 1.), 1.);
 }`;
-
-export const COPY = HEAD + `
-uniform sampler2D uTex;
-void main() { o = vec4(texture(uTex, uv).rgb, 1.); }`;

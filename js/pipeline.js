@@ -16,12 +16,10 @@ export class Pipeline {
     this.gl = gl;
     this.canvas = canvas;
     this.prog = {};
-    for (const k of ['MERGE', 'DENOISE', 'DOWN', 'MAXF', 'BOX', 'DARK_H', 'DARK_V', 'ILLUM', 'COEFF', 'DEHAZE', 'FINAL', 'COPY'])
+    for (const k of ['MERGE', 'DENOISE', 'DOWN', 'MAXF', 'BOX', 'DARK_H', 'DARK_V', 'ILLUM', 'COEFF', 'DEHAZE', 'FINAL', 'THUMB'])
       this.prog[k] = this.#program(S[k]);
     gl.bindVertexArray(gl.createVertexArray());
     this.src = this.#texture();
-    this.thumb = document.createElement('canvas');
-    this.tctx = this.thumb.getContext('2d', { willReadFrequently: true });
     this.pbo = gl.createBuffer();
     this.maxSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     this.zoom = 1;
@@ -77,22 +75,28 @@ export class Pipeline {
     this.w = this.canvas.width = w;
     this.h = this.canvas.height = h;
     const fit = (edge) => [w, h].map((x) => Math.max(2, Math.round((x * edge) / Math.max(w, h))));
-    const [lw, lh] = fit(LOW), [mw, mh] = fit(64);
+    const [lw, lh] = fit(LOW), [mw, mh] = fit(64), [tw, th] = fit(THUMB);
     this.t = {
       histA: this.#target(w, h), histB: this.#target(w, h),
       clean: this.#target(w, h), clear: this.#target(w, h),
       low: this.#target(lw, lh), amb: this.#target(lw, lh),
       x: this.#target(lw, lh), y: this.#target(lw, lh),
       fogAB: this.#target(lw, lh), litAB: this.#target(lw, lh),
-      meter: this.#target(mw, mh, false),
+      meter: this.#target(mw, mh, false), thumb: this.#target(tw, th, false),
     };
-    [this.thumb.width, this.thumb.height] = fit(THUMB);
-    this.reset();
+    this.px = new Uint8Array(tw * th * 4);
+    this.restart();
   }
 
   /** Forget everything learned from earlier frames. */
   reset() {
-    this.prevLuma = this.refLuma = this.stats = this.lv = null;
+    this.stats = this.lv = null;
+    this.restart();
+  }
+
+  /** Drop the merged frames but keep what is known about the scene. */
+  restart() {
+    this.prevLuma = this.refLuma = null;
     this.fresh = true;
     this.frames = 0;
     if (this.fence) { this.gl.deleteSync(this.fence); this.fence = null; }
@@ -125,27 +129,28 @@ export class Pipeline {
   }
 
   /** Upload a frame, measure it, and merge it into the running average. */
-  ingest(source, { srcW, srcH, cap = 8, burst = false }) {
-    const gl = this.gl, { thumb, tctx } = this, tw = thumb.width, th = thumb.height;
-    const z = this.zoom, cw = srcW / z, ch = srcH / z;
-    tctx.drawImage(source, (srcW - cw) / 2, (srcH - ch) / 2, cw, ch, 0, 0, tw, th);
-    const px = tctx.getImageData(0, 0, tw, th).data;
-    const now = analyse(px, tw, th), luma = toLuma(px, tw, th);
-    if (!this.stats) this.stats = now;
-    else {
-      // Slow-moving estimates: stops the fog colour flickering between frames.
-      const s = this.stats, k = 0.08;
-      s.airlight = s.airlight.map((v, i) => lerp(v, now.airlight[i], k));
-      for (const f of ['luma', 'haze', 'fog', 'night']) s[f] = lerp(s[f], now[f], k);
-    }
-
+  ingest(source, { cap = 8, burst = false } = {}) {
+    const gl = this.gl, z = this.zoom, { thumb } = this.t, { w: tw, h: th } = thumb, px = this.px;
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.src);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    // Shrink on the GPU and read back only the thumbnail. Reading the video through
+    // a 2D canvas instead makes the browser convert every full-size frame on the CPU.
+    this.#draw('THUMB', thumb, { uSrc: this.src, uPx: [1 / tw, 1 / th], uZoom: z });
+    gl.readPixels(0, 0, tw, th, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    const luma = toLuma(px, tw, th);
+    if (!this.stats) this.stats = analyse(px, tw, th);
+    else if (this.frames % 4 === 0) { // smoothed anyway, so no need to spend time on every frame
+      const now = analyse(px, tw, th);
+      // Slow-moving estimates: stops the fog colour flickering between frames.
+      const s = this.stats, k = 0.28;
+      s.airlight = s.airlight.map((v, i) => lerp(v, now.airlight[i], k));
+      for (const f of ['luma', 'haze', 'fog', 'night']) s[f] = lerp(s[f], now[f], k);
+    }
 
     let cur = [0, 0], hist = [0, 0], reset = this.fresh, skip = false;
-    const toUv = (d) => [d[0] / tw, -d[1] / th]; // texture y points up
+    const toUv = (d) => [d[0] / tw, d[1] / th];
     if (!this.fresh && burst) {
       const d = estimateShift(this.refLuma, luma, tw, th);
       if (d) cur = toUv(d); else skip = this.frames > 0 && this.#differs(this.refLuma, luma);
@@ -219,6 +224,10 @@ export class Pipeline {
       uBoost: k.light, uSharp: k.detail * 2.5, uSat: 1 + (k.colour - 0.5) * 1.2,
       uSplit: split, uZoom: this.zoom, uTime: (this.frames % 64) / 10,
     });
+    const gl = this.gl;
+    if (this.fence) gl.deleteSync(this.fence);
+    this.fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
   }
 
   // Read tone levels back through a pixel buffer so the GPU never stalls.
@@ -236,18 +245,14 @@ export class Pipeline {
       return;
     }
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.pbo);
-    if (this.fence && gl.getSyncParameter(this.fence, gl.SYNC_STATUS) === gl.SIGNALED) {
+    // Frames are only submitted once the last one finished, so its result is ready.
+    if (this.metered === size) {
       gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, px);
-      gl.deleteSync(this.fence);
-      this.fence = null;
       take(px);
     }
-    if (!this.fence) {
-      gl.bufferData(gl.PIXEL_PACK_BUFFER, size, gl.STREAM_READ);
-      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, 0);
-      this.fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      gl.flush();
-    }
+    gl.bufferData(gl.PIXEL_PACK_BUFFER, size, gl.STREAM_READ);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+    this.metered = size;
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
   }
 

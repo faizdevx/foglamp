@@ -47,10 +47,12 @@ Noise test: a darkened photo with synthetic noise and 6 px of hand shake, compar
 | | dB |
 | --- | --- |
 | Single frame | 34.1 |
-| 24 frames merged | 48.9 |
-| 24 frames merged and denoised | 52.0 |
+| 24 frames merged | 46.5 |
+| 24 frames merged and denoised | 50.9 |
 
-One 1280x720 frame takes 20 to 25 ms on an Intel UHD laptop GPU. If a phone can't keep up, live resolution drops automatically.
+One 1280x720 frame takes about 20 ms on an Intel UHD laptop GPU. Live view always draws the newest camera frame, and lowers its resolution if a phone can't keep up. Photos are still taken at the camera's full stream size.
+
+To see the speed and camera delay on your own phone, open https://faizdevx.github.io/foglamp/?debug
 
 ## Run it yourself
 
