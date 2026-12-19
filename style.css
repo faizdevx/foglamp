@@ -132,27 +132,39 @@ body[data-stand] footer {
   background: rgb(24 36 43 / .92); visibility: hidden; opacity: 0; transition: opacity .15s, visibility .15s;
 }
 body[data-stand][data-bar] footer { visibility: visible; opacity: 1; }
-body[data-stand] #stand-bar { display: grid; grid-template-columns: repeat(auto-fit, minmax(5.6rem, 1fr)); gap: .6rem; }
+body[data-stand] #stand-bar { display: grid; grid-template-columns: repeat(4, auto); gap: .6rem; }
+@media (orientation: portrait) { body[data-stand] #stand-bar { grid-template-columns: 1fr 1fr; } }
 #stand-bar [aria-pressed=true] { color: var(--lamp); }
-#stand-bar .secondary { min-height: 48px; padding-inline: .25rem; }
+#stand-bar .secondary { white-space: nowrap; min-height: 48px; padding-inline: .25rem; }
 
 #clock b { font-size: 1.5rem; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; white-space: nowrap; }
 #clock span { font-size: .875rem; color: var(--mist); white-space: nowrap; }
-#clock, #turn { position: fixed; z-index: 1; top: calc(.5rem + var(--t)); background: rgb(24 36 43 / .72); border-radius: 8px; }
-#clock { right: calc(.5rem + var(--r)); display: grid; justify-items: end; padding: .45rem .65rem .2rem; pointer-events: none; }
-#turn { left: calc(.5rem + var(--l)); display: flex; align-items: center; gap: .5rem; max-width: min(13.5rem, 56vw); padding: .4rem .65rem .3rem .45rem; text-align: left; }
-#turn svg { display: block; width: 34px; height: 34px; fill: none; stroke: var(--lamp); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
-/* The arrow lies on the road ahead and turns there. Hard shadows below it give it thickness. */
-#turn-3d { display: block; flex: none; filter: drop-shadow(0 1.5px 0 #b98a14) drop-shadow(0 1.5px 0 #8a660c); }
-#turn-arrow:not(.flag) {
-  fill: var(--lamp); stroke: none; overflow: visible;
-  transform: perspective(80px) rotateX(48deg) rotateZ(var(--angle, 0deg)) scale(1.15); transition: transform .45s cubic-bezier(.2, .8, .3, 1);
+#clock { position: fixed; z-index: 1; top: calc(.5rem + var(--t)); background: rgb(24 36 43 / .72); border-radius: 8px; right: calc(.5rem + var(--r)); display: grid; justify-items: end; padding: .45rem .65rem .2rem; pointer-events: none; }
+/* Google Maps: fills the picture area while searching, then shrinks to a corner over the sky. */
+#map { display: none; }
+body[data-stand][data-map] #map { position: absolute; inset: 0; display: grid; grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr); background: var(--deep); }
+#map-form { grid-row: 1; display: flex; gap: .5rem; padding: calc(.5rem + var(--t)) calc(.5rem + var(--r)) .5rem calc(.75rem + var(--l)); }
+#map-form input { flex: 1; min-width: 0; min-height: 48px; padding: .2em .85rem 0; border: 0; border-radius: 8px; background: #fff; color: var(--deep); color-scheme: light; }
+#map-form input::placeholder { color: #5d717c; }
+#map-form .primary { min-height: 48px; padding-inline: 1rem; }
+#map-note { grid-row: 2; padding: 0 .75rem .5rem; font-size: .9375rem; }
+#map-note:empty { display: none; }
+#map-box { grid-row: 3; position: relative; overflow: hidden; background: var(--raised); }
+#map-box iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; visibility: hidden; }
+#map-box iframe.on { visibility: visible; }
+#map-grow { display: none; }
+#map-actions { grid-row: 4; display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; padding: .5rem calc(.75rem + var(--r)) calc(.5rem + var(--b)) calc(.75rem + var(--l)); }
+#map-actions > :is(.primary, .secondary) { min-height: 48px; padding-inline: .25rem; text-align: center; line-height: 1.2; }
+#map-tip { grid-column: 1 / -1; font-size: .875rem; line-height: 1.3; color: var(--mist); }
+body[data-stand][data-map=big]:not([data-music]) #clock { visibility: hidden; }
+body[data-stand][data-map=big] footer { display: none; }
+body[data-stand][data-map=small] #map {
+  inset: calc(.5rem + var(--t)) auto auto calc(.5rem + var(--l)); width: min(210px, calc(100vw - 158px)); height: 150px;
+  border-radius: 10px; overflow: hidden; box-shadow: 0 2px 10px rgb(0 0 0 / .45); background: none;
 }
-#turn > span:not(#turn-3d) { display: grid; min-width: 0; line-height: 1.2; }
-#turn b { font-size: 1.375rem; font-weight: 800; }
-#turn span span, #turn small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#turn span span { font-size: .9375rem; }
-#turn small { font-size: .8125rem; color: var(--mist); }
+body[data-stand][data-map=small] :is(#map-form, #map-note, #map-actions) { display: none; }
+body[data-stand][data-map=small] #map-grow { display: block; position: absolute; inset: 0; }
+#map-grow:focus-visible { outline-offset: -3px; }
 
 #music { display: none; }
 #yt-box { width: 200px; height: 200px; background: #000; }
@@ -162,7 +174,7 @@ body[data-stand] #stand-bar { display: grid; grid-template-columns: repeat(auto-
 #music-play { background: var(--lamp); color: var(--deep); }
 
 body[data-stand][data-music] #dash { position: fixed; background: var(--deep); display: flex; overflow: auto; }
-body[data-stand][data-music] :is(#clock, #turn) { position: static; background: none; padding: 0; max-width: none; }
+body[data-stand][data-music] #clock { position: static; background: none; padding: 0; max-width: none; }
 body[data-stand][data-music] #music { display: grid; gap: 4px; width: 200px; }
 @media (orientation: landscape) {
   body[data-stand][data-music] #view { right: calc(208px + var(--r)); }
@@ -171,10 +183,6 @@ body[data-stand][data-music] #music { display: grid; gap: 4px; width: 200px; }
   body[data-stand][data-music] #clock { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; padding-top: .2rem; }
   body[data-stand][data-music] #clock span { font-size: .8125rem; }
   body[data-stand][data-music] #clock b { font-size: 1.375rem; }
-  body[data-stand][data-music] #turn { height: 52px; }
-  body[data-stand][data-music] #turn b { font-size: 1.125rem; }
-  body[data-stand][data-music] #turn span span { font-size: .875rem; }
-  body[data-stand][data-music] #turn small { font-size: .75rem; }
 }
 @media (orientation: landscape) and (max-height: 420px) {
   #music-note { display: none; } /* the player shows the title itself */
@@ -186,16 +194,14 @@ body[data-stand][data-music] #music { display: grid; gap: 4px; width: 200px; }
   body[data-stand][data-music] #dash { display: grid; grid-template: auto auto 1fr / minmax(0, 1fr) 200px; }
   body[data-stand][data-music] #music { display: contents; }
   body[data-stand][data-music] #clock { justify-items: start; padding-top: .5rem; }
-  body[data-stand][data-music] #turn { grid-area: 2 / 1; }
-  body[data-stand][data-music] #turn small { white-space: normal; }
   #music-note { grid-area: 3 / 1; align-self: end; -webkit-line-clamp: 4; }
   #yt-box { grid-area: 1 / 2 / 4 / 3; }
   #music-controls { grid-area: 4 / 1 / 5 / 3; }
 }
 
 dialog h2 { font-size: 1.5rem; font-weight: 800; line-height: 1.2; }
-dialog[open]:is(#stand-intro, #music-dialog, #nav-dialog) { display: grid; grid-template-columns: minmax(0, 1fr); gap: .8rem; }
-:is(#music-dialog, #nav-dialog) > .icon { position: absolute; top: .65rem; right: .65rem; }
+dialog[open]:is(#stand-intro, #music-dialog) { display: grid; grid-template-columns: minmax(0, 1fr); gap: .8rem; }
+#music-dialog > .icon { position: absolute; top: .65rem; right: .65rem; }
 dialog h3 { font-size: 1.1rem; font-weight: 800; }
 dialog form { display: grid; grid-template-columns: minmax(0, 1fr); gap: .5rem; }
 dialog label { font-weight: 700; }
@@ -206,8 +212,5 @@ dialog label { font-weight: 700; }
 .error:empty { display: none; }
 .choices { display: grid; gap: .4rem; }
 .choice { display: grid; min-height: 48px; align-content: center; padding: .45rem .75rem .3rem; border-radius: 8px; background: #fff; color: var(--deep); text-align: left; font-weight: 700; line-height: 1.25; }
-.choice small { font-weight: 500; color: #4b606b; }
-.check { display: flex; align-items: center; gap: .6rem; min-height: 44px; }
-.check input { width: 24px; height: 24px; margin: 0; accent-color: #1f5878; }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

@@ -1,5 +1,5 @@
 // Network first, so updates arrive straight away; the cache is for offline use.
-const CACHE = 'foglamp-3';
+const CACHE = 'foglamp-4';
 const FILES = ['./', 'style.css', 'js/app.js', 'js/pipeline.js', 'js/shaders.js', 'js/analyse.js', 'js/stand.js', 'js/nav.js', 'js/vendor/tilt.js',
   'fonts/overpass.woff2', 'samples/fog.jpg', 'manifest.webmanifest', 'icons/icon-192.png'];
 

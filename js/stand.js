@@ -1,5 +1,5 @@
-// Stand view: full-screen camera with a clock, music and the next turn.
-import { buildRoute, follow, formatDistance, parseMusic } from './nav.js';
+// Stand view: full-screen camera with a clock, music and Google Maps.
+import { distance, launchUrl, mapUrl, parseMusic } from './nav.js';
 
 const $ = (id) => document.getElementById(id);
 const body = document.body;
@@ -39,6 +39,7 @@ export function exit() {
   body.removeAttribute('data-bar');
   $('dash').hidden = true;
   player?.pauseVideo?.();
+  closeMap();
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   hooks.onExit();
 }
@@ -172,145 +173,83 @@ function submitMusic(e) {
   playMusic(m);
 }
 
-/* ---------- directions ---------- */
+/* ---------- Google Maps ---------- */
 
-let route = null, goal = null, watch = null, here = null, lost = 0, lastRoute = 0, spoken = '';
+let place = '', here = null, drawnAt = null, watch = null, mapRun = 0;
 
-const routeUrl = (a, b) => `https://router.project-osrm.org/route/v1/driving/${a.map((x) => x.toFixed(6))};${b.map((x) => x.toFixed(6))}?overview=full&geometries=geojson&steps=true`;
-
-async function getJson(url) {
-  const r = await fetch(url, { signal: AbortSignal.timeout(15000) });
-  if (!r.ok) throw new Error(r.status);
-  return r.json();
-}
+const onAndroid = /Android/.test(navigator.userAgent);
+const mapNote = (t) => { $('map-note').textContent = t; };
 
 function locate() {
   return new Promise((resolve, reject) => {
-    if (here && Date.now() - here.time < 10000) return resolve(here.pos);
-    navigator.geolocation.getCurrentPosition((p) => {
-      here = { pos: [p.coords.longitude, p.coords.latitude], time: Date.now() };
-      resolve(here.pos);
-    }, reject, { enableHighAccuracy: true, timeout: 20000, maximumAge: 5000 });
+    if (here && Date.now() - here.time < 10000) return resolve();
+    if (!navigator.geolocation) return reject(new Error('no location'));
+    navigator.geolocation.getCurrentPosition((p) => { placed(p); resolve(); }, reject, { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 });
   });
 }
 
-const navError = (t) => { $('nav-error').textContent = t; };
-const geoMessage = (e) => (e?.code === 1
-  ? 'Location is blocked. Allow it for this site in your browser settings.'
-  : e?.code ? 'Your location wasn’t found. Try again with a clear view of the sky.'
-    : 'The map service didn’t answer. Check your connection and try again.');
-
-async function searchPlace(e) {
-  e.preventDefault();
-  const q = $('nav-query').value.trim();
-  if (!q) return;
-  navError('');
-  $('nav-results').replaceChildren();
-  $('nav-search').disabled = true;
-  try {
-    const at = await locate();
-    const { features } = await getJson(`https://photon.komoot.io/api/?limit=4&q=${encodeURIComponent(q)}&lat=${at[1].toFixed(2)}&lon=${at[0].toFixed(2)}`);
-    if (!features.length) return navError('No place found. Try adding the town or area.');
-    $('nav-results').replaceChildren(...features.map(({ geometry, properties: p }) => {
-      const name = p.name ?? [p.housenumber, p.street].filter(Boolean).join(' ');
-      const area = [...new Set([p.street, p.district, p.city, p.state].filter((x) => x && x !== name))].join(', ');
-      const b = document.createElement('button'), s = document.createElement('small');
-      b.type = 'button';
-      b.className = 'choice';
-      s.textContent = area;
-      b.append(name || area, s);
-      b.onclick = () => navigate({ pos: geometry.coordinates, name: name || area });
-      return b;
-    }));
-  } catch (err) { navError(geoMessage(err)); } finally { $('nav-search').disabled = false; }
-}
-
-async function plan(from) {
-  lastRoute = Date.now();
-  const { routes } = await getJson(routeUrl(from, goal.pos));
-  return buildRoute(routes[0]);
-}
-
-async function navigate(to) {
-  goal = to;
-  navError('Finding the route');
-  try { route = await plan(await locate()); } catch (e) { goal = null; return navError(geoMessage(e)); }
-  navError('');
-  $('nav-dialog').close();
-  body.toggleAttribute('data-nav', true);
-  $('turn').hidden = false;
-  lost = 0;
-  spoken = '';
-  showTurn(follow(route, here.pos));
-  if ($('nav-voice').checked) say(`Starting directions to ${to.name}`);
-  watch ??= navigator.geolocation.watchPosition(moved, () => { $('turn-eta').textContent = 'Waiting for GPS'; },
-    { enableHighAccuracy: true, maximumAge: 1000 });
-}
-
-function endDirections() {
-  if (watch != null) navigator.geolocation.clearWatch(watch);
-  watch = route = goal = speed = null;
-  body.removeAttribute('data-nav');
-  $('turn').hidden = true;
-  window.speechSynthesis?.cancel();
-}
-
-async function moved({ coords }) {
+function placed({ coords }) {
   here = { pos: [coords.longitude, coords.latitude], time: Date.now() };
   speed = coords.speed;
-  if (!route) return;
-  const p = follow(route, here.pos);
-  lost = p.off > 60 + (coords.accuracy ?? 0) ? lost + 1 : 0;
-  if (lost >= 3) {
-    $('turn-eta').textContent = 'Finding a new route';
-    if (Date.now() - lastRoute < 15000) return;
-    const to = goal;
-    try { const r = await plan(here.pos); if (goal === to) { route = r; lost = 0; spoken = ''; } } catch { /* try again on a later fix */ }
+}
+
+// Loads behind the map already showing, and replaces it only when ready.
+async function drawMap() {
+  const run = ++mapRun, url = mapUrl(place, here?.pos);
+  drawnAt = { pos: here?.pos, time: Date.now() };
+  try { await fetch('https://maps.google.com/generate_204', { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(10000) }); } catch {
+    if (run === mapRun && !$('map-box').children.length) mapNote('Google Maps didn’t load. Check your connection and try again.');
     return;
   }
-  showTurn(p);
-  announce(p);
+  if (run !== mapRun) return;
+  const f = document.createElement('iframe');
+  f.title = 'Google Maps';
+  f.src = url;
+  f.onload = () => { while (f.previousSibling) f.previousSibling.remove(); f.className = 'on'; };
+  $('map-box').append(f);
 }
 
-function showTurn(p) {
-  const arrive = p.turn.angle == null;
-  $('turn-icon').setAttribute('href', arrive ? '#i-flag' : '#i-arrow3d');
-  $('turn-arrow').classList.toggle('flag', arrive);
-  $('turn-arrow').style.setProperty('--angle', arrive ? '0deg' : `${p.turn.angle}deg`);
-  $('turn-distance').textContent = p.arrived ? 'Arrived' : formatDistance(p.toTurn);
-  $('turn-road').textContent = arrive ? goal.name : p.turn.road || p.turn.text;
-  $('turn-eta').textContent = p.arrived ? '' : `${formatDistance(p.left)}, arrive ${clock.format(Date.now() + p.seconds * 1000)}`;
+const mapSize = (x) => { if (x) body.dataset.map = x; else delete body.dataset.map; };
+
+export function openMap() {
+  clearTimeout(barTimer);
+  body.removeAttribute('data-bar');
+  const first = !body.dataset.map;
+  mapSize('big');
+  if (first) searchMap();
 }
 
-// Twice per turn: once with time to prepare, once at the turn. Earlier when faster.
-function announce(p) {
-  if (!$('nav-voice').checked) return;
-  const v = speed ?? 8, near = Math.max(35, v * 4), far = Math.max(200, v * 18);
-  const stage = p.arrived ? 'done' : p.toTurn < near ? 'near' : p.toTurn < far ? 'far' : '';
-  const key = `${p.turn.at}${stage}`;
-  if (!stage || spoken === key || spoken === `${p.turn.at}near` && stage === 'far') return;
-  spoken = key;
-  say(stage === 'done' ? 'You have arrived' : stage === 'near' ? p.turn.text : `In ${formatDistance(p.toTurn).replace(' m', ' metres').replace(' km', ' kilometres')}, ${p.turn.text}`);
+async function searchMap(e) {
+  e?.preventDefault();
+  place = $('map-query').value.trim();
+  $('map-query').blur(); // puts the phone's keyboard away
+  $('map-start').href = launchUrl(place);
+  mapNote('');
+  const run = ++mapRun;
+  try { await locate(); } catch (err) {
+    if (run === mapRun) mapNote(err.code === 1 ? 'Location is blocked, so there is no route here. Allow it for this site in your browser settings.' : 'Your location wasn’t found, so there is no route here yet.');
+  }
+  if (run !== mapRun || !body.dataset.map) return;
+  drawMap();
+  watch ??= navigator.geolocation?.watchPosition((p) => {
+    placed(p);
+    // The map can't follow by itself. Redraw it from the new place, but not while it is being used.
+    if (body.dataset.map !== 'small' || Date.now() - drawnAt.time < 45000) return;
+    if (!drawnAt.pos || distance(drawnAt.pos, here.pos) > 150) drawMap();
+  }, () => {}, { enableHighAccuracy: true, maximumAge: 1000 });
 }
 
-function say(text) {
-  if (!window.speechSynthesis) return;
-  speechSynthesis.cancel();
-  speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+function shrinkMap() {
+  mapSize('small');
+  drawMap(); // Google fits the route to the new size
 }
 
-export function openDirections(query = '') {
-  if (query) $('nav-query').value = query;
-  navError('');
-  $('nav-results').replaceChildren();
-  $('nav-end').hidden = !route;
-  $('nav-dialog').showModal();
-}
-
-function openGoogleMaps() {
-  const q = $('nav-query').value.trim() || goal?.name;
-  if (!q) return navError('Type a destination first.');
-  window.open(`https://www.google.com/maps/dir/?api=1&travelmode=driving&dir_action=navigate&destination=${encodeURIComponent(q)}`, '_blank', 'noopener');
+function closeMap() {
+  if (watch != null) navigator.geolocation.clearWatch(watch);
+  watch = speed = null;
+  mapRun++;
+  mapSize('');
+  $('map-box').replaceChildren();
 }
 
 /* ---------- wiring ---------- */
@@ -320,7 +259,7 @@ export function init(h) {
   $('stand-ok').onclick = () => { store.set('stand-seen', true); $('stand-intro').close(); enter(); };
   $('stand-exit').onclick = exit;
   $('stand-music').onclick = $('music-change').onclick = () => openMusic();
-  $('stand-nav').onclick = $('turn').onclick = () => openDirections();
+  $('stand-map').onclick = $('map-grow').onclick = openMap;
   $('music-form').onsubmit = submitMusic;
   $('music-prev').onclick = () => player?.previousVideo?.();
   $('music-next').onclick = () => player?.nextVideo?.();
@@ -337,11 +276,13 @@ export function init(h) {
   $('music-paste').onclick = async () => {
     try { $('music-link').value = await navigator.clipboard.readText(); } catch { $('music-error').textContent = 'Pasting was blocked. Press and hold in the box to paste.'; }
   };
-  $('nav-form').onsubmit = searchPlace;
-  $('nav-google').onclick = openGoogleMaps;
-  $('nav-end').onclick = () => { endDirections(); $('nav-dialog').close(); };
-  $('nav-voice').checked = store.get('voice', true);
-  $('nav-voice').onchange = (e) => store.set('voice', e.target.checked);
+  $('map-form').onsubmit = searchMap;
+  $('map-shrink').onclick = shrinkMap;
+  $('map-close').onclick = closeMap;
+  // On Android, Google Maps itself can float over the camera, so make room for it.
+  $('map-start').onclick = () => setTimeout(() => (onAndroid ? closeMap() : shrinkMap()));
+  $('map-start').href = launchUrl('');
+  $('map-tip').hidden = !onAndroid;
   addEventListener('keydown', (e) => { if (active && e.key === 'Tab') showBar(); });
 
   // Opened from another app's Share menu (installed on Android): a song, or a place.
@@ -352,7 +293,7 @@ export function init(h) {
     const m = parseMusic(shared);
     if (m) { remember(m); return 'Music added. Open Stand view to play it.'; }
     const place = shared.replace(/https?:\/\/\S+/g, '').split('\n').map((x) => x.trim()).filter(Boolean)[0];
-    if (place) { $('nav-query').value = place; return 'Destination added. Open Stand view, then Directions.'; }
+    if (place) { $('map-query').value = place; return 'Destination added. Open Stand view, then Google Maps.'; }
   }
   return '';
 }

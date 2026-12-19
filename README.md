@@ -25,16 +25,16 @@ Everything runs on the phone's graphics chip through WebGL 2. There is no server
 
 For a phone on a stand. The camera fills the screen, the screen stays on, and the camera restarts itself if the stream stops. Tap the picture for controls.
 
-- **Clock**, battery level, and speed while directions are on
+- **Clock**, battery level, and speed while the map is on
 - **Music** from a YouTube or YouTube Music link, with previous, pause and next. It sits beside the picture, never over it, because YouTube requires its player to stay visible and at least 200 px wide. A web page can't control the separate YouTube Music app.
-- **Next turn**, distance, arrival time and spoken directions, with automatic re-routing. Routes come from OpenStreetMap data and have no live traffic.
-- **Google Maps** button, which starts navigation in the Maps app. On Android, Maps can then float in a small window over Foglamp.
+- **Google Maps**: search, places, routes and travel times all come from Google. Search in the full-size map, then shrink it to a corner over the camera. It is redrawn from your position as you move. It shows the route but not spoken turns.
+- **Start in Google Maps** opens the real app for live turn-by-turn navigation. On Android, press Home and come back to Foglamp, and Google Maps can float over the camera.
 
 If you install the app from Chrome on Android, you can also share a song or a place to it from other apps.
 
 Watch the road, not the screen. The picture is slightly delayed and can miss people and cars, above all in fog.
 
-Search uses [Photon](https://photon.komoot.io) and routing uses the [OSRM demo server](https://project-osrm.org), both with © OpenStreetMap contributors' data. They receive your location and destination only when you use directions, and as free shared services they may sometimes be slow or down.
+The map uses Google's embedded map without an API key. Google receives your search and location only when you open the map. If Google ever stops offering keyless maps, switch `mapUrl` in `js/nav.js` to the [Maps Embed API](https://developers.google.com/maps/documentation/embed/get-started), which needs a free key.
 
 The phone light, exposure boost and lens zoom depend on what the browser exposes. Chrome on Android offers the most.
 
