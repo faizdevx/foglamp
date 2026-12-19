@@ -150,10 +150,15 @@ body[data-stand][data-map] #map { position: absolute; inset: 0; display: grid; g
 #map-note { grid-row: 2; padding: 0 .75rem .5rem; font-size: .9375rem; }
 #map-note:empty { display: none; }
 #map-box { grid-row: 3; position: relative; overflow: hidden; background: var(--raised); }
+#map-box:empty:not([data-failed])::before { content: "Loading the map"; position: absolute; inset: 0; display: grid; place-items: center; }
 #map-box iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; visibility: hidden; }
 #map-box iframe.on { visibility: visible; }
 #map-grow { display: none; }
 #map-actions { grid-row: 4; display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; padding: .5rem calc(.75rem + var(--r)) calc(.5rem + var(--b)) calc(.75rem + var(--l)); }
+#map-actions > .primary { grid-column: 1 / -1; }
+#map-actions [aria-pressed=true] { color: var(--lamp); }
+#map-actions :disabled { opacity: .5; }
+@media (orientation: landscape) { #map-actions { grid-template-columns: repeat(3, 1fr); } #map-actions > .primary { grid-column: auto; } }
 #map-actions > :is(.primary, .secondary) { min-height: 48px; padding-inline: .25rem; text-align: center; line-height: 1.2; }
 #map-tip { grid-column: 1 / -1; font-size: .875rem; line-height: 1.3; color: var(--mist); }
 body[data-stand][data-map=big]:not([data-music]) #clock { visibility: hidden; }

@@ -1,5 +1,5 @@
-import { Pipeline } from './pipeline.js';
-import * as stand from './stand.js';
+import { Pipeline } from './pipeline.js?v=5';
+import * as stand from './stand.js?v=5';
 
 const $ = (id) => document.getElementById(id);
 const all = (sel) => document.querySelectorAll(sel);
@@ -24,7 +24,7 @@ let quality = 1, ceiling = 0, floor = QUALITY.length - 1; // index into QUALITY,
 let samples = [], before = 0, cost = 0, judged = 0;
 let waiting = null, started = 0, lastTime = -1, delay = 0, shown = [];
 let burst = null, recorder = null, wakeLock = null;
-let overlay = 0, merging = false;
+let overlay = 0, merging = false, lost = 0;
 let leave3d = null, tilt = [0, 0], tiltTo = [0, 0]; // how far the still picture leans, -1..1
 let size = { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } }, extras = {};
 let request = 0; // bumped whenever the picture source changes; stale work checks it
@@ -113,7 +113,7 @@ function refresh(maps = 'now') {
   if (!dirty) requestAnimationFrame(() => {
     const maps = dirty;
     dirty = null;
-    if (still && pipe.stats) draw({ maps });
+    if (still && pipe.stats && !lost) draw({ maps });
   });
   if (dirty !== 'now') dirty = maps;
 }
@@ -137,7 +137,7 @@ function lean(x, y) {
 async function enter3d() {
   if (leave3d || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   try {
-    const { mount } = await import('./vendor/tilt.js');
+    const { mount } = await import('./vendor/tilt.js?v=5');
     if (still && !leave3d) leave3d = mount(view, stage, (x, y) => lean(y, -x));
   } catch { /* decoration only */ }
 }
@@ -166,6 +166,7 @@ function nextFrame(id) {
 let polling = 0;
 function pump() {
   clearTimeout(polling);
+  if (lost) return;
   if (started && !pipe.busy) {
     const ms = performance.now() - started;
     started = 0;
@@ -341,7 +342,8 @@ async function keepAwake() {
 // Judged by frames arriving: the video's own clock keeps running on a dead stream.
 let progress = { at: 0 }, retries = 0;
 setInterval(() => {
-  if (!track || document.hidden) { progress.at = performance.now(); return; }
+  if (lost && !document.hidden && performance.now() - lost > 5000) return location.reload(); // Stand view reopens by itself
+  if (!track || lost || document.hidden) { progress.at = performance.now(); if (document.hidden && lost) lost = performance.now(); return; }
   keepAwake();
   if (track.readyState === 'ended' || performance.now() - progress.at > 4000) {
     progress.at = performance.now();
@@ -638,11 +640,24 @@ function bind() {
     pipe.reset();
     keepAwake();
   });
-  canvas.addEventListener('webglcontextlost', () => {
-    request++;
-    stopTracks();
-    still = null;
-    status('The graphics chip was reset. Reload the page to continue.', true);
+  // Happens on phones when another app needs the graphics memory. Build it all again.
+  canvas.addEventListener('webglcontextlost', (e) => {
+    e.preventDefault(); // without this the browser never gives it back
+    lost = performance.now();
+    burst?.reject(new Error('graphics lost'));
+    burst = null;
+    status('Restarting the picture');
+  });
+  canvas.addEventListener('webglcontextrestored', () => {
+    const { zoom } = pipe;
+    try { pipe = new Pipeline(canvas); } catch { return; } // lost again: the timer above reloads the page
+    pipe.zoom = zoom;
+    lost = started = before = 0;
+    waiting = null;
+    samples = [];
+    progress.at = performance.now();
+    status('');
+    if (still) drawStill();
   });
 }
 
@@ -694,5 +709,5 @@ if (pipe) {
   bind();
   await showSample();
   if (shared) status(shared);
-  sweep();
+  if (!stand.resume()) sweep();
 }

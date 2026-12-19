@@ -27,7 +27,7 @@ For a phone on a stand. The camera fills the screen, the screen stays on, and th
 
 - **Clock**, battery level, and speed while the map is on
 - **Music** from a YouTube or YouTube Music link, with previous, pause and next. It sits beside the picture, never over it, because YouTube requires its player to stay visible and at least 200 px wide. A web page can't control the separate YouTube Music app.
-- **Google Maps**: search, places, routes and travel times all come from Google. Search in the full-size map, then shrink it to a corner over the camera. It is redrawn from your position as you move. It shows the route but not spoken turns.
+- **Google Maps**: search, places, routes and travel times all come from Google. Search near you, tap Show route, then shrink the map to a corner over the camera. It is redrawn from your position as you move. It shows the route but not spoken turns.
 - **Start in Google Maps** opens the real app for live turn-by-turn navigation. On Android, press Home and come back to Foglamp, and Google Maps can float over the camera.
 
 If you install the app from Chrome on Android, you can also share a song or a place to it from other apps.
@@ -79,6 +79,8 @@ No build step, and nothing to install. Serve the folder and open it on `localhos
 npx serve .
 npm test
 ```
+
+When you publish a change to any script or style, raise the `?v=` number everywhere it appears, and `V` in `sw.js`. Otherwise phones can mix old and new files for a while. `npm test` checks that they match.
 
 ## Credits
 

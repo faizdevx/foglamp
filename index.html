@@ -12,7 +12,7 @@
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="preload" href="fonts/overpass.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=5">
 </head>
 <body data-view="sample">
 <svg hidden>
@@ -59,6 +59,7 @@
     <div id="map-box"></div>
     <button id="map-grow" aria-label="Make the map bigger"></button>
     <div id="map-actions">
+      <button class="secondary" id="map-route" aria-pressed="false">Show route</button>
       <button class="secondary" id="map-shrink">Show over camera</button>
       <a class="primary" id="map-start" target="_blank" rel="noopener">Start in Google Maps</a>
       <p id="map-tip">For live turns over the camera: start, press Home, then open Foglamp again. Google Maps floats on top.</p>
@@ -188,6 +189,6 @@
   <p>Photos and video are processed on your device and are never uploaded. Music loads from YouTube, and the map sends your search and location to Google, only if you turn them on. <a href="https://github.com/faizdevx/foglamp">Source code</a></p>
 </dialog>
 
-<script type="module" src="js/app.js"></script>
+<script type="module" src="js/app.js?v=5"></script>
 </body>
 </html>

@@ -1,5 +1,5 @@
 // Stand view: full-screen camera with a clock, music and Google Maps.
-import { distance, launchUrl, mapUrl, parseMusic } from './nav.js';
+import { distance, launchUrl, mapUrl, parseMusic } from './nav.js?v=5';
 
 const $ = (id) => document.getElementById(id);
 const body = document.body;
@@ -24,6 +24,7 @@ export function enter() {
   goFullscreen();
   if (active) return;
   active = true;
+  saveState();
   body.toggleAttribute('data-stand', true);
   $('dash').hidden = false;
   tick();
@@ -34,6 +35,7 @@ export function enter() {
 export function exit() {
   if (!active) return;
   active = false;
+  session.removeItem(KEY);
   clearTimeout(barTimer);
   body.removeAttribute('data-stand');
   body.removeAttribute('data-bar');
@@ -42,6 +44,29 @@ export function exit() {
   closeMap();
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   hooks.onExit();
+}
+
+// Phones drop pages that are behind another app, such as Google Maps. Remember
+// what was open, so that coming back carries on instead of starting over.
+const KEY = 'foglamp-open';
+const session = (() => { try { return sessionStorage; } catch { return { getItem() {}, setItem() {}, removeItem() {} }; } })();
+function saveState() {
+  if (active) session.setItem(KEY, JSON.stringify({ map: body.dataset.map ?? '', place, routed }));
+}
+
+/** Reopens Stand view if the page was dropped while it was open. */
+export function resume() {
+  let s;
+  try { s = JSON.parse(session.getItem(KEY)); } catch { /* nothing saved */ }
+  if (!s) return false;
+  enter();
+  if (!active) return false;
+  if (s.map) {
+    $('map-query').value = s.place;
+    mapSize('small');
+    showMap(s.routed);
+  }
+  return true;
 }
 
 function showBar() {
@@ -175,16 +200,15 @@ function submitMusic(e) {
 
 /* ---------- Google Maps ---------- */
 
-let place = '', here = null, drawnAt = null, watch = null, mapRun = 0;
+let place = '', routed = false, here = null, drawnAt = null, watch = null, mapRun = 0;
 
-const onAndroid = /Android/.test(navigator.userAgent);
 const mapNote = (t) => { $('map-note').textContent = t; };
 
 function locate() {
   return new Promise((resolve, reject) => {
-    if (here && Date.now() - here.time < 10000) return resolve();
+    if (here) return resolve(); // kept fresh by the watch
     if (!navigator.geolocation) return reject(new Error('no location'));
-    navigator.geolocation.getCurrentPosition((p) => { placed(p); resolve(); }, reject, { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 });
+    navigator.geolocation.getCurrentPosition((p) => { placed(p); resolve(); }, reject, { timeout: 15000, maximumAge: 60000 });
   });
 }
 
@@ -195,10 +219,14 @@ function placed({ coords }) {
 
 // Loads behind the map already showing, and replaces it only when ready.
 async function drawMap() {
-  const run = ++mapRun, url = mapUrl(place, here?.pos);
+  const run = ++mapRun, url = mapUrl(place, here?.pos, routed);
+  $('map-box').removeAttribute('data-failed');
   drawnAt = { pos: here?.pos, time: Date.now() };
   try { await fetch('https://maps.google.com/generate_204', { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(10000) }); } catch {
-    if (run === mapRun && !$('map-box').children.length) mapNote('Google Maps didn’t load. Check your connection and try again.');
+    if (run === mapRun && !$('map-box').children.length) {
+      $('map-box').toggleAttribute('data-failed', true);
+      mapNote('Google Maps didn’t load. Check your connection and try again.');
+    }
     return;
   }
   if (run !== mapRun) return;
@@ -209,39 +237,47 @@ async function drawMap() {
   $('map-box').append(f);
 }
 
-const mapSize = (x) => { if (x) body.dataset.map = x; else delete body.dataset.map; };
+const mapSize = (x) => { if (x) body.dataset.map = x; else delete body.dataset.map; saveState(); };
 
 export function openMap() {
   clearTimeout(barTimer);
   body.removeAttribute('data-bar');
   const first = !body.dataset.map;
   mapSize('big');
-  if (first) searchMap();
+  if (first) showMap();
 }
 
-async function searchMap(e) {
-  e?.preventDefault();
+async function showMap(route = false) {
   place = $('map-query').value.trim();
-  $('map-query').blur(); // puts the phone's keyboard away
+  routed = route && !!place;
+  saveState();
+  $('map-route').setAttribute('aria-pressed', routed);
+  $('map-route').disabled = !place;
   $('map-start').href = launchUrl(place);
   mapNote('');
-  const run = ++mapRun;
-  try { await locate(); } catch (err) {
-    if (run === mapRun) mapNote(err.code === 1 ? 'Location is blocked, so there is no route here. Allow it for this site in your browser settings.' : 'Your location wasn’t found, so there is no route here yet.');
+  if (place || here) drawMap(); // don't keep anyone waiting for the location
+  else mapNote('Finding where you are. Allow location if your phone asks, or search for a place.');
+  if (!here) {
+    const want = place;
+    try { await locate(); } catch (err) {
+      if (!$('map-box').children.length && !place) $('map-box').toggleAttribute('data-failed', true);
+      if (body.dataset.map && !(place && $('map-box').hasAttribute('data-failed'))) mapNote(err.code === 1 ? 'Location is blocked. Allow it for this site in your browser settings to see places near you and routes.' : 'Your location wasn’t found yet, so places near you and routes are missing.');
+    }
+    if (!body.dataset.map) return;
+    if (here && want === place) { mapNote(''); drawMap(); }
   }
-  if (run !== mapRun || !body.dataset.map) return;
-  drawMap();
   watch ??= navigator.geolocation?.watchPosition((p) => {
     placed(p);
     // The map can't follow by itself. Redraw it from the new place, but not while it is being used.
+    if (!drawnAt.pos) { mapNote(''); return drawMap(); }
     if (body.dataset.map !== 'small' || Date.now() - drawnAt.time < 45000) return;
-    if (!drawnAt.pos || distance(drawnAt.pos, here.pos) > 150) drawMap();
+    if (distance(drawnAt.pos, here.pos) > 150) drawMap();
   }, () => {}, { enableHighAccuracy: true, maximumAge: 1000 });
 }
 
 function shrinkMap() {
   mapSize('small');
-  drawMap(); // Google fits the route to the new size
+  if (place || here) drawMap(); // Google fits the route to the new size
 }
 
 function closeMap() {
@@ -276,13 +312,17 @@ export function init(h) {
   $('music-paste').onclick = async () => {
     try { $('music-link').value = await navigator.clipboard.readText(); } catch { $('music-error').textContent = 'Pasting was blocked. Press and hold in the box to paste.'; }
   };
-  $('map-form').onsubmit = searchMap;
+  $('map-form').onsubmit = (e) => {
+    e.preventDefault();
+    $('map-query').blur(); // puts the phone's keyboard away
+    showMap();
+  };
+  $('map-route').onclick = () => showMap(!routed);
   $('map-shrink').onclick = shrinkMap;
   $('map-close').onclick = closeMap;
-  // On Android, Google Maps itself can float over the camera, so make room for it.
-  $('map-start').onclick = () => setTimeout(() => (onAndroid ? closeMap() : shrinkMap()));
+  $('map-start').onclick = () => setTimeout(shrinkMap);
   $('map-start').href = launchUrl('');
-  $('map-tip').hidden = !onAndroid;
+  $('map-tip').hidden = !/Android/.test(navigator.userAgent);
   addEventListener('keydown', (e) => { if (active && e.key === 'Tab') showBar(); });
 
   // Opened from another app's Share menu (installed on Android): a song, or a place.

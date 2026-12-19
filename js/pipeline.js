@@ -1,5 +1,5 @@
-import * as S from './shaders.js';
-import { analyse, toLuma, estimateShift, levels } from './analyse.js';
+import * as S from './shaders.js?v=5';
+import { analyse, toLuma, estimateShift, levels } from './analyse.js?v=5';
 
 const LOW = 320;   // long edge of the maps used for fog and light estimation
 const THUMB = 160; // long edge of the thumbnail the CPU measures

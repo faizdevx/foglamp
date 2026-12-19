@@ -11,11 +11,18 @@ export function distance(a, b) {
 
 const at = (p) => `${p[1].toFixed(5)},${p[0].toFixed(5)}`;
 
-/** Google's map for showing inside the page: the way from `here` to `place`, or whichever is known. */
-export function mapUrl(place, here) {
+/**
+ * Google's map for showing inside the page: places matching the search around `here`,
+ * or with `route`, the way there. Going straight to a route fails for "petrol pump":
+ * Google then shows the whole world, or picks one in another city.
+ */
+export function mapUrl(search, here, route = false) {
+  const place = search.replace(/\b(near|around|close to) me\b|\bnearby\b/gi, '').trim();
   const q = new URLSearchParams({ output: 'embed' });
-  if (place && here) { q.set('saddr', at(here)); q.set('daddr', place); q.set('dirflg', 'd'); } else if (place) q.set('q', place);
-  else if (here) { q.set('q', at(here)); q.set('z', '15'); }
+  if (route && place && here) { q.set('saddr', at(here)); q.set('daddr', place); q.set('dirflg', 'd'); } else if (place) {
+    q.set('q', place);
+    if (here) { q.set('ll', at(here)); q.set('z', '14'); }
+  } else if (here) { q.set('q', at(here)); q.set('z', '15'); }
   return `https://maps.google.com/maps?${q}`;
 }
 
