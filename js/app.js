@@ -1,0 +1,496 @@
+import { Pipeline } from './pipeline.js';
+
+const $ = (id) => document.getElementById(id);
+const all = (sel) => document.querySelectorAll(sel);
+const body = document.body, canvas = $('canvas'), video = $('video'), stage = $('stage'), view = $('view');
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+
+const PRESETS = {
+  fog: { fog: 1, light: 0.3, noise: 0.45, detail: 0.4, colour: 0.6, local: 0 },
+  night: { fog: 0, light: 0.8, noise: 0.7, detail: 0.3, colour: 0.6, local: 0 },
+  nightfog: { fog: 0.85, light: 0.7, noise: 0.65, detail: 0.35, colour: 0.55, local: 0.6 },
+};
+const SAMPLES = { auto: 'fog', fog: 'fog', night: 'night', nightfog: 'night-fog' };
+const KNOBS = ['fog', 'light', 'noise', 'detail', 'colour'];
+const QUALITY = [1280, 960, 720, 540]; // live long edge; steps down on slow phones
+
+let pipe, mode = 'auto', overrides = {}, split = 0.5, compare = true, touched = false;
+let still = null; // the open photo or sample, as a canvas
+let stream = null, track = null, caps = {}, facing = 'environment', zoom = 1;
+let quality = 0, seen = 0, skipped = 0, lastTime = -1;
+let burst = null, recorder = null, wakeLock = null;
+let request = 0; // bumped whenever the picture source changes; stale work checks it
+
+/* ---------- settings ---------- */
+
+function settings() {
+  let k = PRESETS[mode];
+  if (mode === 'auto') {
+    const { fog, night } = pipe.stats;
+    k = {
+      fog, light: Math.max(0.3 * fog, 0.8 * night),
+      noise: 0.4 + 0.3 * night, detail: 0.35, colour: 0.55 + 0.05 * fog, local: 0.6 * night,
+    };
+  }
+  return { ...k, ...overrides };
+}
+
+function syncSliders(k) {
+  for (const n of KNOBS) if (!(n in overrides)) $('k-' + n).value = Math.round(k[n] * 100);
+}
+
+let statusText = '';
+function status(text, error = false) {
+  if (text === statusText) return;
+  statusText = text;
+  $('status').textContent = text;
+  $('status').classList.toggle('error', error);
+}
+
+function describe() {
+  if (recorder) {
+    const s = Math.floor((performance.now() - recorder.started) / 1000);
+    return status(`Recording ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`);
+  }
+  if (mode !== 'auto') return status('');
+  const { fog, night } = pipe.stats;
+  status(night > 0.5 ? 'Dark scene, brightening' : fog > 0.6 ? 'Thick fog, clearing' : fog > 0.2 ? 'Light haze, clearing' : '');
+}
+
+/* ---------- drawing ---------- */
+
+function draw(opts = {}) {
+  const k = settings();
+  pipe.render(k, { split: compare ? split : 0, ...opts });
+  syncSliders(k);
+}
+
+function layout() {
+  if (!pipe.w) return;
+  const k = Math.min(view.clientWidth / pipe.w, view.clientHeight / pipe.h);
+  stage.style.width = Math.round(pipe.w * k) + 'px';
+  stage.style.height = Math.round(pipe.h * k) + 'px';
+}
+
+function setSize(w, h, long) {
+  const before = pipe.w / pipe.h;
+  pipe.resize(w, h, long);
+  if (!(Math.abs(before - pipe.w / pipe.h) < 1e-3)) layout();
+}
+
+function drawStill(long = QUALITY[0], opts = {}) {
+  setSize(still.width, still.height, long);
+  pipe.reset();
+  pipe.zoom = 1;
+  pipe.ingest(still, { srcW: still.width, srcH: still.height });
+  draw({ sync: true, ...opts });
+}
+
+function refresh() {
+  if (still && pipe.stats) draw({ sync: true });
+}
+
+/* ---------- live loop ---------- */
+
+function nextFrame(id) {
+  const go = () => {
+    if (id !== request) return;
+    try { frame(); } finally { nextFrame(id); }
+  };
+  if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(go);
+  else requestAnimationFrame(go);
+}
+
+function frame() {
+  if (video.readyState < 2 || !video.videoWidth || video.currentTime === lastTime) return;
+  lastTime = video.currentTime;
+  if (pipe.busy) { skipped++; return; }
+  seen++;
+  const srcW = video.videoWidth, srcH = video.videoHeight;
+
+  if (burst) {
+    if (!recorder) setSize(srcW, srcH, 1920);
+    if (burst.count === 0) pipe.reset();
+    if (pipe.ingest(video, { srcW, srcH, cap: burst.want, burst: true })) burst.count++;
+    $('shutter').style.setProperty('--p', (100 * burst.count) / burst.want);
+    const done = burst.count >= burst.want || performance.now() - burst.started > burst.limit;
+    draw(done ? { sync: true, split: 0 } : {});
+    if (done) {
+      const b = burst;
+      burst = null;
+      canvas.toBlob((blob) => b.resolve({ blob, count: b.count }), 'image/jpeg', 0.95);
+    }
+    return;
+  }
+
+  if (!recorder) setSize(srcW, srcH, QUALITY[quality]);
+  pipe.ingest(video, { srcW, srcH });
+  draw();
+  describe();
+  if (seen + skipped >= 60) {
+    if (skipped > seen && quality < QUALITY.length - 1 && !recorder) quality++;
+    seen = skipped = 0;
+  }
+}
+
+/* ---------- camera ---------- */
+
+const CAMERA_ERRORS = {
+  NotAllowedError: 'Camera access is blocked. Allow the camera for this site in your browser settings, then press Start camera.',
+  NotFoundError: 'No camera found on this device. You can still open a photo.',
+  NotReadableError: 'Another app is using the camera. Close it, then press Start camera.',
+};
+
+async function startCamera() {
+  if (!navigator.mediaDevices?.getUserMedia)
+    return status('This browser can’t use the camera here. Open the page over https in Chrome or Safari.', true);
+  const id = ++request;
+  stopTracks();
+  status('Starting camera');
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: facing }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+    });
+    if (id !== request) return s.getTracks().forEach((t) => t.stop());
+    stream = s;
+    [track] = s.getVideoTracks();
+    video.srcObject = s;
+    await video.play();
+    if (id !== request) return;
+  } catch (e) {
+    if (id !== request) return;
+    stopTracks();
+    showSample();
+    return status(CAMERA_ERRORS[e.name] ?? `The camera didn’t start (${e.name}). Reload the page and try again.`, true);
+  }
+  caps = track.getCapabilities?.() ?? {};
+  track.addEventListener('ended', () => {
+    if (id === request) leaveCamera('The camera was disconnected. Press Start camera to reconnect.');
+  });
+  still = null;
+  lastTime = -1;
+  zoom = pipe.zoom = 1;
+  seen = skipped = 0;
+  pipe.reset();
+  body.dataset.view = 'camera';
+  setCompare(false);
+  status('');
+  $('torch').hidden = !caps.torch;
+  $('torch').setAttribute('aria-pressed', 'false');
+  tuneExposure();
+  layout();
+  nextFrame(id);
+  keepAwake();
+}
+
+async function keepAwake() {
+  wakeLock = await navigator.wakeLock?.request('screen').catch(() => null);
+}
+
+function stopTracks() {
+  stream?.getTracks().forEach((t) => t.stop());
+  stream = track = null;
+  caps = {};
+  video.srcObject = null;
+  $('torch').hidden = true;
+  wakeLock?.release().catch(() => {});
+  wakeLock = null;
+}
+
+function leaveCamera(message) {
+  request++;
+  burst?.reject(new Error('camera stopped'));
+  burst = null;
+  recorder?.stop();
+  stopTracks();
+  if (message) {
+    showSample();
+    status(message, true);
+  }
+}
+
+// Ask the sensor itself for more light in night modes, where the phone allows it.
+function tuneExposure() {
+  const c = caps.exposureCompensation;
+  if (!track || !c || !(c.max > 0)) return;
+  const want = mode === 'night' || mode === 'nightfog' ? Math.min(c.max, 1) : 0;
+  track.applyConstraints({ advanced: [{ exposureCompensation: want }] }).catch(() => {});
+}
+
+function setZoom(z) {
+  if (!track || burst) return;
+  zoom = clamp(z, 1, 8);
+  const lens = caps.zoom ? clamp(zoom, caps.zoom.min, caps.zoom.max) : 1;
+  if (caps.zoom) track.applyConstraints({ advanced: [{ zoom: lens }] }).catch(() => {});
+  const digital = Math.max(1, zoom / lens);
+  if (digital !== pipe.zoom) { pipe.zoom = digital; pipe.reset(); }
+}
+
+/* ---------- photos and video ---------- */
+
+const stamp = () => new Date().toLocaleString('sv').replace(/[: ]/g, '-');
+
+async function takePhoto() {
+  if (burst || !track || !pipe.stats) return;
+  // More frames in the dark: each one averaged in cuts the grain further.
+  const want = settings().light > 0.45 ? 24 : 8;
+  $('shutter').setAttribute('aria-busy', 'true');
+  status(want > 8 ? 'Hold still' : '');
+  try {
+    const { blob, count } = await new Promise((resolve, reject) => {
+      burst = { want, count: 0, started: performance.now(), limit: want > 8 ? 4000 : 1500, resolve, reject };
+    });
+    pipe.reset();
+    if (!blob) throw new Error('empty capture');
+    review(blob, 'jpg', count > 1 ? `Combined from ${count} frames.` : '');
+  } catch {
+    if (track) status('The photo wasn’t captured. Try again.');
+  } finally {
+    $('shutter').removeAttribute('aria-busy');
+    $('shutter').style.setProperty('--p', 0);
+  }
+}
+
+function setRecording(on) {
+  $('record').setAttribute('aria-pressed', on);
+  $('record').setAttribute('aria-label', on ? 'Stop recording' : 'Record video');
+}
+
+function toggleRecording() {
+  if (recorder) return recorder.stop();
+  if (burst) return;
+  const type = ['video/mp4;codecs=avc1.640028', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm']
+    .find((t) => window.MediaRecorder?.isTypeSupported(t));
+  if (!type || !canvas.captureStream) return status('This browser can’t record video.');
+  const chunks = [], out = canvas.captureStream(30);
+  const r = new MediaRecorder(out, { mimeType: type, videoBitsPerSecond: 10e6 });
+  r.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  r.onstop = () => {
+    recorder = null;
+    out.getTracks().forEach((t) => t.stop());
+    setRecording(false);
+    if (chunks.length)
+      review(new Blob(chunks, { type: type.split(';')[0] }), type.includes('mp4') ? 'mp4' : 'webm', 'Videos have no sound.');
+  };
+  r.started = performance.now();
+  r.start(1000);
+  recorder = r;
+  setRecording(true);
+}
+
+let reviewUrl, reviewFile;
+async function review(blob, ext, note) {
+  URL.revokeObjectURL(reviewUrl);
+  reviewUrl = URL.createObjectURL(blob);
+  reviewFile = new File([blob], `foglamp-${stamp()}.${ext}`, { type: blob.type });
+  const el = document.createElement(ext === 'jpg' ? 'img' : 'video');
+  if (ext === 'jpg') el.alt = 'Captured photo';
+  else { el.controls = true; el.playsInline = true; }
+  el.src = reviewUrl;
+  if (ext === 'jpg') await el.decode().catch(() => {}); // so the buttons don't jump as it loads
+  $('review-media').replaceChildren(el);
+  $('review-note').textContent = note;
+  $('review-note').hidden = !note;
+  $('download').href = reviewUrl;
+  $('download').download = reviewFile.name;
+  $('share').hidden = !navigator.canShare?.({ files: [reviewFile] });
+  $('review').querySelector('[data-close]').textContent = still ? 'Back to photo' : 'Back to camera';
+  if (!$('review').open) $('review').showModal();
+}
+
+async function decode(blob) {
+  const img = new Image(), url = URL.createObjectURL(blob);
+  try {
+    img.src = url;
+    await img.decode();
+    const k = Math.min(1, 4096 / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * k);
+    c.height = Math.round(img.naturalHeight * k);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    return c;
+  } finally { URL.revokeObjectURL(url); }
+}
+
+async function openPhoto(file) {
+  if (!file) return;
+  let img;
+  try { img = await decode(file); } catch { return status('That file couldn’t be opened. Choose a JPEG or PNG photo.', true); }
+  leaveCamera();
+  still = img;
+  body.dataset.view = 'photo';
+  status('');
+  split = 0.5;
+  drawStill();
+  setCompare(true);
+  layout();
+}
+
+async function savePhoto() {
+  drawStill(4096, { split: 0 }); // full resolution for the file, then back to preview size
+  const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.95));
+  drawStill();
+  if (blob) review(blob, 'jpg', '');
+  else status('The photo couldn’t be saved. Try a smaller one.');
+}
+
+const sampleCache = {};
+async function showSample() {
+  body.dataset.view = 'sample';
+  const name = SAMPLES[mode], id = ++request;
+  try {
+    sampleCache[name] ??= await decode(await (await fetch(`samples/${name}.jpg`)).blob());
+  } catch { return; }
+  if (id !== request) return;
+  still = sampleCache[name];
+  drawStill();
+  setCompare(true);
+  layout();
+}
+
+/* ---------- interface ---------- */
+
+function setCompare(on) {
+  compare = on;
+  body.toggleAttribute('data-compare', on);
+  $('compare').setAttribute('aria-pressed', on);
+  setSplit(split);
+}
+
+function setSplit(x) {
+  split = clamp(x, 0, 1);
+  $('split').style.left = split * 100 + '%';
+  $('split').setAttribute('aria-valuenow', Math.round(split * 100));
+  $('tag-before').hidden = split < 0.22;
+  $('tag-after').hidden = split > 0.78;
+  refresh();
+}
+
+function bindPointers() {
+  // One finger moves the comparison line, two fingers zoom.
+  const points = new Map();
+  let pinch = null;
+  const spread = () => { const [a, b] = [...points.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+  const slide = (e) => { const r = stage.getBoundingClientRect(); setSplit((e.clientX - r.left) / r.width); };
+  stage.onpointerdown = (e) => {
+    touched = true;
+    stage.setPointerCapture(e.pointerId);
+    points.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (points.size === 2) pinch = { d: spread(), zoom };
+    else if (compare) slide(e);
+  };
+  stage.onpointermove = (e) => {
+    if (!points.has(e.pointerId)) return;
+    points.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (points.size === 2 && pinch) setZoom((pinch.zoom * spread()) / pinch.d);
+    else if (points.size === 1 && compare && !pinch) slide(e);
+  };
+  stage.onpointerup = stage.onpointercancel = (e) => {
+    points.delete(e.pointerId);
+    if (!points.size) pinch = null;
+  };
+  view.addEventListener('wheel', (e) => {
+    if (!track) return;
+    e.preventDefault();
+    setZoom(zoom * Math.exp(-e.deltaY / 400));
+  }, { passive: false });
+  $('split').onkeydown = (e) => {
+    const d = { ArrowLeft: -0.05, ArrowDown: -0.05, ArrowRight: 0.05, ArrowUp: 0.05 }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    touched = true;
+    setSplit(split + d);
+  };
+}
+
+function bind() {
+  $('start-camera').onclick = $('to-camera').onclick = startCamera;
+  $('shutter').onclick = takePhoto;
+  $('record').onclick = toggleRecording;
+  $('save-photo').onclick = savePhoto;
+  $('compare').onclick = () => setCompare(!compare);
+  $('info').onclick = () => $('about').showModal();
+  $('flip').onclick = () => {
+    if (burst || recorder) return;
+    facing = facing === 'environment' ? 'user' : 'environment';
+    startCamera();
+  };
+  $('torch').onclick = async () => {
+    const on = $('torch').getAttribute('aria-pressed') !== 'true';
+    try {
+      await track.applyConstraints({ advanced: [{ torch: on }] });
+      $('torch').setAttribute('aria-pressed', on);
+    } catch { status('The phone light didn’t respond.'); }
+  };
+  $('share').onclick = () => navigator.share({ files: [reviewFile] }).catch(() => {});
+  for (const b of all('[data-adjust]')) b.onclick = () => {
+    const open = $('adjust-panel').hidden;
+    $('adjust-panel').hidden = !open;
+    for (const x of all('[data-adjust]')) x.setAttribute('aria-expanded', open);
+  };
+  for (const b of all('[data-open]')) b.onclick = () => $('file').click();
+  for (const b of all('[data-close]')) b.onclick = () => b.closest('dialog').close();
+  $('review').onclose = () => $('review-media').replaceChildren();
+  $('file').onchange = (e) => { openPhoto(e.target.files[0]); e.target.value = ''; };
+
+  $('modes').onchange = (e) => {
+    mode = e.target.value;
+    overrides = {};
+    touched = true;
+    tuneExposure();
+    status('');
+    if (body.dataset.view === 'sample') showSample(); else refresh();
+  };
+  for (const n of KNOBS) $('k-' + n).oninput = (e) => { overrides[n] = e.target.value / 100; refresh(); };
+  $('reset').onclick = () => { overrides = {}; refresh(); };
+
+  bindPointers();
+  view.ondragover = (e) => e.preventDefault();
+  view.ondrop = (e) => { e.preventDefault(); openPhoto(e.dataTransfer.files[0]); };
+  new ResizeObserver(layout).observe(view);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || !track) return;
+    video.play().catch(() => {});
+    pipe.reset();
+    keepAwake();
+  });
+  canvas.addEventListener('webglcontextlost', () => {
+    request++;
+    stopTracks();
+    still = null;
+    status('The graphics chip was reset. Reload the page to continue.', true);
+  });
+}
+
+// On first load the line sweeps across once and clears the fog.
+async function sweep() {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const id = request;
+  const ok = () => id === request && !touched;
+  setSplit(1);
+  const t0 = performance.now() + 350;
+  for (let t = 0; t < 1;) {
+    const now = await new Promise(requestAnimationFrame);
+    if (!ok()) break;
+    t = clamp((now - t0) / 1100, 0, 1);
+    setSplit(0.5 + 0.5 * (1 - t) ** 3);
+  }
+  if (!touched) setSplit(0.5);
+}
+
+/* ---------- start ---------- */
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+try {
+  pipe = new Pipeline(canvas);
+} catch (e) {
+  console.error(e);
+  $('start').hidden = true;
+  status('This browser is missing the graphics features Foglamp needs (WebGL 2). Try an up-to-date Chrome, Edge or Safari.', true);
+}
+if (pipe) {
+  bind();
+  await showSample();
+  sweep();
+}

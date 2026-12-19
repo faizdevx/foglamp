@@ -1,0 +1,14 @@
+{
+  "name": "Foglamp",
+  "short_name": "Foglamp",
+  "description": "A camera that clears fog and brightens the dark.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#22313a",
+  "theme_color": "#22313a",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

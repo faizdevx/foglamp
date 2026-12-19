@@ -1,0 +1,68 @@
+# Foglamp
+
+A camera web app that clears fog and brightens night scenes live, on your phone.
+
+**Open it: https://faizdevx.github.io/foglamp/**
+
+![A car in thick fog, before and after](docs/fog.jpg)
+![A dark street, before and after](docs/night.jpg)
+
+Everything runs on the phone's graphics chip through WebGL 2. There is no server, and no picture is uploaded.
+
+## Features
+
+- Live fog removal and low-light brightening, with Auto, Fog, Night and Night fog filters
+- Photos combined from 8 frames, or 24 frames in the dark, lined up to cancel hand shake
+- Video recording (no sound)
+- Before/after slider, pinch zoom, phone light, front and back camera
+- Works on existing photos too: use Open a photo
+- Sliders for fog, brightness, noise, sharpness and colour
+- Can be added to the home screen and used offline
+
+The phone light, exposure boost and lens zoom depend on what the browser exposes. Chrome on Android offers the most.
+
+## What it can't do
+
+It brings out detail that is too faint to notice. If fog or darkness hides something completely, there is no signal to recover. Don't use it to drive, cycle or navigate.
+
+## How it works
+
+| Stage | What happens | Based on |
+| --- | --- | --- |
+| Merge | Hand shake is measured to a fraction of a pixel, then frames are averaged. Pixels that moved are left out. | [Hasinoff 2016](https://hdrplusdata.org/hdrplus.pdf), [Liba 2019](https://arxiv.org/abs/1910.11336) |
+| Denoise | Edge-preserving filter, stronger on colour noise | bilateral filter |
+| Fog colour | Average of the top 0.1% of the dark channel, smoothed over time to avoid flicker | [He, Sun, Tang 2011](https://people.csail.mit.edu/kaiming/publications/pami10dehaze.pdf) |
+| Fog thickness | `t = 1 - 0.95 * dark channel`, refined with a guided filter at low resolution | He 2011, [Fast Guided Filter 2015](https://arxiv.org/abs/1505.00996) |
+| Fog removal | `J = (I - A) / max(t, 0.1) + A` | He 2011 |
+| Night fog | Fog colour is estimated locally, since street lamps light it unevenly | [Zhang 2017](https://openaccess.thecvf.com/content_cvpr_2017/html/Zhang_Fast_Haze_Removal_CVPR_2017_paper.html) |
+| Light map | `max(R, G, B)`, smoothed without crossing edges | [LIME 2017](https://arxiv.org/abs/1605.05034) |
+| Brightening | `x + a * x * (1 - x)`, applied 8 times | [Zero-DCE 2020](https://arxiv.org/abs/2001.06826) |
+
+These are adaptations, not reproductions. The main difference: Zero-DCE predicts `a` with a neural network, while here it is computed directly from the light map. That keeps the app small and fast enough for live video.
+
+## Measured
+
+Noise test: a darkened photo with synthetic noise and 6 px of hand shake, compared with the clean original (PSNR, higher is better).
+
+| | dB |
+| --- | --- |
+| Single frame | 34.1 |
+| 24 frames merged | 48.9 |
+| 24 frames merged and denoised | 52.0 |
+
+One 1280x720 frame takes 20 to 25 ms on an Intel UHD laptop GPU. If a phone can't keep up, live resolution drops automatically.
+
+## Run it yourself
+
+No build step and no dependencies. Serve the folder and open it on `localhost` (cameras need `localhost` or https):
+
+```
+npx serve .
+npm test
+```
+
+## Credits
+
+Sample photos from Wikimedia Commons: [fog](https://commons.wikimedia.org/wiki/File:Heavy_Fog_on_the_Rim_of_the_World_(45050751362).jpg) by San Bernardino National Forest (public domain), [night](https://commons.wikimedia.org/wiki/File:Late_night_wander_(Unsplash_oetjJwfy8D8).jpg) by Tim Goedhart (CC0), [night fog](https://commons.wikimedia.org/wiki/File:Trees_around_Brastad_soccer_arena_in_fog_(10).jpg) by W.carter (CC0). Typeface: [Overpass](https://github.com/RedHatOfficial/Overpass) (SIL Open Font License 1.1).
+
+Code is under the MIT License.
