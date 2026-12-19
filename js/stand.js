@@ -325,7 +325,11 @@ export function init(h) {
   $('music-next').onclick = () => player?.nextVideo?.();
   $('music-play').onclick = () => {
     if (!ready) return;
-    if (starting || player.getPlayerState() === YT.PlayerState.PLAYING) { starting = false; player.pauseVideo(); setPlayButton(false); } else player.playVideo();
+    if (starting || player.getPlayerState() === YT.PlayerState.PLAYING) { starting = false; player.pauseVideo(); setPlayButton(false); } else {
+      starting = player.getPlayerState() === YT.PlayerState.UNSTARTED; // paused during an ad
+      player.playVideo();
+      setPlayButton(true);
+    }
   };
   $('music-stop').onclick = () => { player?.stopVideo?.(); body.removeAttribute('data-music'); $('music-dialog').close(); };
   $('music-paste').hidden = !navigator.clipboard?.readText;
