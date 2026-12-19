@@ -77,7 +77,7 @@ navigator.getBattery?.().then((b) => { battery = b; }).catch(() => {});
 
 /* ---------- music ---------- */
 
-let player = null, ready = false, queued = null, errors = 0;
+let player = null, ready = false, queued = null, errors = 0, starting = false;
 
 const loadApi = () => (loadApi.done ??= new Promise((resolve, reject) => {
   window.onYouTubeIframeAPIReady = resolve;
@@ -120,12 +120,19 @@ function start() {
   else player.loadPlaylist({ list, listType: 'playlist', index: 0 });
 }
 
+function setPlayButton(on) {
+  $('music-play').setAttribute('aria-label', on ? 'Pause' : 'Play');
+  $('music-play').querySelector('use').setAttribute('href', on ? '#i-pause' : '#i-play');
+}
+
 function changed({ data }) {
-  const playing = data === YT.PlayerState.PLAYING;
-  $('music-play').setAttribute('aria-label', playing ? 'Pause' : 'Play');
-  $('music-play').querySelector('use').setAttribute('href', playing ? '#i-pause' : '#i-play');
+  const S = YT.PlayerState, playing = data === S.PLAYING;
+  // Loading, or an ad before the song: YouTube reports both as "not started".
+  starting = data === S.BUFFERING || (data === S.UNSTARTED && starting);
+  setPlayButton(playing || starting);
   const { title, author } = player.getVideoData?.() ?? {};
-  if (title) musicNote(author ? `${title}, ${author.replace(/ - Topic$/, '')}` : title);
+  if (starting) musicNote('Starting. If YouTube shows an ad, skip it in the player.');
+  else if (title) musicNote(author ? `${title}, ${author.replace(/ - Topic$/, '')}` : title);
   if (playing) {
     errors = 0;
     if (title && !store.get('music', [])[0]?.title) remember({ ...store.get('music', [])[0], title });
@@ -318,7 +325,7 @@ export function init(h) {
   $('music-next').onclick = () => player?.nextVideo?.();
   $('music-play').onclick = () => {
     if (!ready) return;
-    if (player.getPlayerState() === YT.PlayerState.PLAYING) player.pauseVideo(); else player.playVideo();
+    if (starting || player.getPlayerState() === YT.PlayerState.PLAYING) { starting = false; player.pauseVideo(); setPlayButton(false); } else player.playVideo();
   };
   $('music-stop').onclick = () => { player?.stopVideo?.(); body.removeAttribute('data-music'); $('music-dialog').close(); };
   $('music-paste').hidden = !navigator.clipboard?.readText;

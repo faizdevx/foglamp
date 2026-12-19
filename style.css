@@ -190,7 +190,7 @@ dialog h2 { font-size: 1.5rem; font-weight: 800; line-height: 1.2; }
 dialog[open]:is(#stand-intro, #music-dialog, #nav-dialog) { display: grid; grid-template-columns: minmax(0, 1fr); gap: .8rem; }
 :is(#music-dialog, #nav-dialog) > .icon { position: absolute; top: .65rem; right: .65rem; }
 dialog h3 { font-size: 1.1rem; font-weight: 800; }
-dialog form { display: grid; gap: .5rem; }
+dialog form { display: grid; grid-template-columns: minmax(0, 1fr); gap: .5rem; }
 dialog label { font-weight: 700; }
 .field { display: flex; gap: .5rem; }
 .field input { flex: 1; min-width: 0; min-height: 52px; padding: .2em .75rem 0; border: 2px solid #8fa3ad; border-radius: 8px; background: #fff; color: var(--deep); color-scheme: light; }

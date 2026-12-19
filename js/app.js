@@ -229,9 +229,9 @@ async function startCamera() {
   } catch (e) {
     if (id !== request) return;
     stopTracks();
-    if (stand.active && e.name !== 'NotAllowedError' && retries++ < 5) {
+    if (stand.active && e.name !== 'NotAllowedError') { // nobody is at hand to press a button
       status('Reconnecting camera');
-      return setTimeout(() => { if (id === request) startCamera(); }, 1500);
+      return setTimeout(() => { if (id === request && stand.active) startCamera(); }, Math.min(1000 * ++retries, 5000));
     }
     stand.exit();
     showSample();
@@ -602,7 +602,7 @@ if (pipe) {
   const shared = stand.init({
     status,
     onEnter() { if (recorder) recorder.stop(); if (!track) startCamera(); else { setCompare(false); status(''); } layout(); },
-    onExit() { layout(); },
+    onExit() { if (track) layout(); else { stopTracks(); status(''); showSample(); } },
   });
   bind();
   await showSample();
